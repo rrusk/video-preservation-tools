@@ -1,0 +1,158 @@
+name: Checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONNOUSERSITE: '1'
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+  OMP_NUM_THREADS: '2'
+  OPENBLAS_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+
+jobs:
+  checks:
+    name: Lint, unit and conformance checks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      # Hosted runners vary in speed from run to run on the same code. Each job
+      # records the machine it got, in its log and on the run's summary page.
+      - name: Describe runner hardware
+        run: |
+          model=$(lscpu | sed -n 's/^Model name: *//p')
+          echo "Runner: ${model:-unknown CPU}; $(nproc) cores; $(free -g | awk '/^Mem:/ {print $2}') GB memory; $(df -h --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ') free disk" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread\(s\) per core|CPU max MHz|L2 cache|L3 cache|Hypervisor vendor):' || true
+      - uses: actions/checkout@v7
+      - name: Isolate test outputs
+        run: |
+          echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
+          echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-check-records" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20.20.0'
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
+      - name: Install isolated Python environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+          # Prefer Ubuntu's media/lint tools over runner-provided versions.
+          # Later GITHUB_PATH entries take precedence.
+          {
+            echo /usr/bin
+            dirname "$(command -v node)"
+            echo "$GITHUB_WORKSPACE/.venv/bin"
+          } >> "$GITHUB_PATH"
+      - name: Python error checks
+        run: python -m flake8 .
+      - name: Shell unit tests
+        run: ./tests/run_unit_tests.sh --require-deps
+      - name: Conformance checks
+        run: ./tests/run_tests.sh --rerun-conformance
+
+  python:
+    # The Python suite is the longest: two parts, run side by side. One part
+    # takes the files whose names contain "repair", the other everything
+    # else, so a new test file always runs in exactly one of them.
+    name: Python tests (${{ matrix.part.name }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - name: repair tools
+            select: --only repair
+          - name: other tools
+            select: --exclude repair
+    steps:
+      - name: Describe runner hardware
+        run: |
+          model=$(lscpu | sed -n 's/^Model name: *//p')
+          echo "Runner: ${model:-unknown CPU}; $(nproc) cores; $(free -g | awk '/^Mem:/ {print $2}') GB memory; $(df -h --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ') free disk" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread\(s\) per core|CPU max MHz|L2 cache|L3 cache|Hypervisor vendor):' || true
+      - uses: actions/checkout@v7
+      - name: Isolate test outputs
+        run: |
+          echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
+          echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-python-records" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20.20.0'
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
+      - name: Install isolated Python environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+          # Prefer Ubuntu's media/lint tools over runner-provided versions.
+          # Later GITHUB_PATH entries take precedence.
+          {
+            echo /usr/bin
+            dirname "$(command -v node)"
+            echo "$GITHUB_WORKSPACE/.venv/bin"
+          } >> "$GITHUB_PATH"
+      - name: Install test browser
+        run: python -m playwright install --with-deps chromium
+      - name: Check mount namespace support
+        run: unshare --user --map-root-user --mount true
+      - name: Generate synthetic fixtures for Python probes
+        run: ./tests/fixtures/generate_fixtures.sh
+      - name: Python tests
+        # Xvfb gives the viewer tests that open a Tk window a display.
+        run: xvfb-run -a ./tests/run_python_tests.sh --require-deps --rerun-python ${{ matrix.part.select }}
+
+  functional:
+    name: Functional tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Describe runner hardware
+        run: |
+          model=$(lscpu | sed -n 's/^Model name: *//p')
+          echo "Runner: ${model:-unknown CPU}; $(nproc) cores; $(free -g | awk '/^Mem:/ {print $2}') GB memory; $(df -h --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ') free disk" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread\(s\) per core|CPU max MHz|L2 cache|L3 cache|Hypervisor vendor):' || true
+      - uses: actions/checkout@v7
+      - name: Isolate test outputs
+        run: |
+          echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
+          echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-functional-records" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
+      - name: Install isolated Python environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+          {
+            echo /usr/bin
+            echo "$GITHUB_WORKSPACE/.venv/bin"
+          } >> "$GITHUB_PATH"
+      - name: Generate synthetic fixtures
+        run: ./tests/fixtures/generate_fixtures.sh
+      - name: Functional tests
+        run: ./tests/run_functional_tests.sh --require-deps --require-fixtures --rerun-functional
