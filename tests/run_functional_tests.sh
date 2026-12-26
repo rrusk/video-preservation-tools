@@ -1525,50 +1525,95 @@ t_compare_reencode_window() {
     (( rc == 0 )) || { echo "expected PASS (exit 0), got $rc: $out"; return 1; }
     grep -q '^x264 SEI:  identical' <<<"$out" || { echo "identical SEI not recognised: $out"; return 1; }
     grep -q '^Audio:     1 stream(s), every compressed payload identical' <<<"$out" || { echo "identical audio not recognised"; return 1; }
-    grep -q '^Ranges:    35-59 (00:00:00.584 to 00:00:00.984), 61-89 (00:00:01.018 to 00:00:01.485)$' <<<"$out" \
-        || { echo "differing ranges are not 35-59 and 61-89 with their times: $out"; return 1; }
     grep -q '^Window:    all differing frames lie within 5..105 (00:00:00.083 to 00:00:01.752)$' <<<"$out" || { echo "window verdict wrong: $out"; return 1; }
-    # Which of several near-tied frames measures lowest depends on the machine's
-    # encode, so the line is checked for its form: the lowest frame lies in a
-    # differing range and is shown with that frame's viewing time. Frames 35-38
-    # differ only in the painted rows the PSNR crop leaves out.
+    # Which frames a lossy re-encode changes depends on the machine: x264 can
+    # encode the same input differently elsewhere. So these lines are checked
+    # for their form and for agreeing with each other; the lossless pair
+    # below checks exact frames.
     python3 - "$out" <<'PY' || return 1
 import re, sys
-m = re.search(r"^Inside:    50 differing frame\(s\) between 00:00:00\.651 and 00:00:01\.485; "
-              r"lowest [0-9.]+ dB at 00:00:(\d\d\.\d{3}) \(frame (\d+)\)", sys.argv[1], re.M)
-if not m:
-    raise SystemExit("PSNR line lacks viewing times: " + sys.argv[1])
-secs, frame = float(m.group(1)), int(m.group(2))
-if not (39 <= frame <= 59 or 61 <= frame <= 89) or abs(secs - frame * 1001 / 60000) > 0.0005:
-    raise SystemExit(f"lowest PSNR frame {frame} is shown at {secs}s: " + sys.argv[1])
+out = sys.argv[1]
+def secs(tc):
+    h, m, s = tc.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+def at(frame, tc):
+    return abs(secs(tc) - frame * 1001 / 60000) <= 0.0005 + 1e-9
+line = re.search(r"^Ranges:    (.*)$", out, re.M)
+ranges = []
+for item in line.group(1).split(", ") if line else []:
+    run = re.fullmatch(r"(\d+)-(\d+) \((\S+) to (\S+)\)", item)
+    one = re.fullmatch(r"(\d+) \((\S+)\)", item)
+    if run and at(int(run.group(1)), run.group(3)) and at(int(run.group(2)), run.group(4)):
+        ranges.append((int(run.group(1)), int(run.group(2))))
+    elif one and at(int(one.group(1)), one.group(2)):
+        ranges.append((int(one.group(1)),) * 2)
+    else:
+        raise SystemExit(f"range {item!r} is not frames with their viewing times: " + out)
+if not ranges or any(b < a for a, b in ranges) or any(n[0] <= p[1] + 1 for p, n in zip(ranges, ranges[1:])):
+    raise SystemExit("the ranges are missing, overlap or are out of order: " + out)
+if not any(a <= 45 <= b for a, b in ranges) or ranges[0][0] < 5 or ranges[-1][1] > 105:
+    raise SystemExit("the ranges do not hold the repair inside the window: " + out)
+count = sum(b - a + 1 for a, b in ranges)
+if not re.search(rf"^Frames:    {count} differ, spanning {ranges[0][0]}\.\.{ranges[-1][1]} ", out, re.M):
+    raise SystemExit("the Frames line does not match the ranges: " + out)
+# The PSNR crop leaves out the painted rows, so a frame that differs only
+# there measures as identical.
+m = re.search(r"^Measured:  101 frames; (\d+) identical; (\d+) differ$", out, re.M)
+if not m or int(m.group(1)) + int(m.group(2)) != 101 or not 1 <= int(m.group(2)) <= count:
+    raise SystemExit("the PSNR pass did not cover the window: " + out)
+m = re.search(rf"^Inside:    {m.group(2)} differing frame\(s\) between (\S+) and (\S+); "
+              r"lowest [0-9.]+ dB at (\S+) \(frame (\d+)\)", out, re.M)
+named = [(int(m.group(4)), m.group(3))] if m else []
+if m:
+    named += [(round(secs(tc) * 60000 / 1001), tc) for tc in m.group(1, 2)]
+if not named or not all(at(f, tc) and any(a <= f <= b for a, b in ranges) for f, tc in named):
+    raise SystemExit("the PSNR line does not name differing frames at their viewing times: " + out)
 PY
-    grep -q '^Measured:  101 frames; 51 identical; 50 differ$' <<<"$out" || { echo "PSNR pass did not cover the window: $out"; return 1; }
+    # Lossless encodes change exactly the painted frames on any machine, so
+    # this pair checks the ranges themselves: a run of frames and a single one.
+    local lossless=(-c:v libx264 -preset veryfast -qp 0 -threads 4 -g 30 -c:a aac -b:a 96k)
+    ffmpeg -v error -y -i "$d/interlaced_long.mpg" -vf "bwdif=mode=1,format=yuv420p" \
+        "${lossless[@]}" "$d/lossless_old.mp4" \
+        && ffmpeg -v error -y -i "$d/interlaced_long.mpg" \
+            -vf "bwdif=mode=1,drawbox=y=0:h=100:color=red:t=fill:enable='between(n\\,44\\,46)+eq(n\\,50)',format=yuv420p" \
+            "${lossless[@]}" "$d/lossless_new.mp4" \
+        || { echo "could not make the lossless encodes"; return 1; }
+    out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.7508 --window 40:60 \
+        --work-dir "$d/lossless" "$d/lossless_old.mp4" "$d/lossless_new.mp4" 2>&1); rc=$?
+    (( rc == 0 )) || { echo "expected PASS (exit 0) for the lossless pair, got $rc: $out"; return 1; }
+    grep -q '^Frames:    4 differ, spanning 44..50 = 00:00:00.734 to 00:00:00.851 (7 positions, 0.1 s)$' <<<"$out" \
+        && grep -q '^Ranges:    44-46 (00:00:00.734 to 00:00:00.767), 50 (00:00:00.834)$' <<<"$out" \
+        && grep -q '^Measured:  101 frames; 97 identical; 4 differ$' <<<"$out" \
+        || { echo "the lossless pair's differing frames are not 44-46 and 50 with their times: $out"; return 1; }
     [[ -s $d/pass/summary.txt && -s $d/pass/frames.tsv && -s $d/pass/psnr.log ]] || { echo "reports missing"; return 1; }
     out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.7508 --window 2:2 \
         --work-dir "$d/fail" "$d/old.mp4" "$d/new.mp4" 2>&1); rc=$?
     (( rc == 1 )) || { echo "expected FAIL (exit 1) for a too-small window, got $rc"; return 1; }
     grep -q 'OUTSIDE 43..47' <<<"$out" || { echo "frames outside the window not reported: $out"; return 1; }
-    # The default window must reach the second IDR after a repair. In a
-    # 600-frame encode with x264's own 250-frame GOPs, a repair at frame 50
-    # changes frames to the end of the GOP after its own, more than 400 frames
-    # after the repair.
-    local gop_default=(-c:v libx264 -preset veryfast -crf 23 -threads 4 -c:a aac -b:a 96k)
-    ffmpeg -v error -y -stream_loop 1 -i "$d/interlaced_long.mpg" -vf "bwdif=mode=1,format=yuv420p" \
-        "${gop_default[@]}" "$d/long_old.mp4" \
-        && ffmpeg -v error -y -stream_loop 1 -i "$d/interlaced_long.mpg" \
-            -vf "bwdif=mode=1,drawbox=y=0:h=100:color=red:t=fill:enable='eq(n\\,50)',format=yuv420p" \
-            "${gop_default[@]}" "$d/long_new.mp4" \
-        || { echo "could not make the 600-frame encodes"; return 1; }
+    # The default window must reach the second IDR after a repair: with x264's
+    # own 250-frame GOPs, a repair can change frames to the end of the GOP
+    # after its own, more than 400 frames later. Lossless 900-frame encodes
+    # changed at the repair (frame 50) and 410 frames after it pass without
+    # --window; one changed 610 frames after it does not. A generated source
+    # keeps every frame; a looped one loses frames at the seams.
+    local lossless_gop=(-c:v libx264 -preset veryfast -qp 0 -threads 4 -c:a aac -b:a 96k) late
+    local long_src=(-f lavfi -i "testsrc2=size=720x480:rate=60000/1001:duration=15"
+        -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=15")
+    ffmpeg -v error -y "${long_src[@]}" -vf "format=yuv420p" \
+        "${lossless_gop[@]}" "$d/long_old.mp4" || { echo "could not make the 900-frame encode"; return 1; }
+    for late in 460 660; do
+        ffmpeg -v error -y "${long_src[@]}" \
+            -vf "drawbox=y=0:h=100:color=red:t=fill:enable='eq(n\\,50)+eq(n\\,$late)',format=yuv420p" \
+            "${lossless_gop[@]}" "$d/long_new_$late.mp4" || { echo "could not make the 900-frame encode changed at $late"; return 1; }
+    done
     out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.8342 \
-        --work-dir "$d/default_window" "$d/long_old.mp4" "$d/long_new.mp4" 2>&1); rc=$?
-    (( rc == 0 )) || { echo "the default window failed a repair reaching its second IDR (exit $rc): $out"; return 1; }
-    python3 - "$out" <<'PY' || return 1
-import re, sys
-m = re.search(r"^Ranges:    (.*)$", sys.argv[1], re.M)
-ends = [int(e) for e in re.findall(r"\d+-(\d+)", m.group(1))] if m else []
-if not ends or max(ends) <= 450:
-    raise SystemExit("the differences do not reach more than 400 frames past the repair at 50: " + sys.argv[1])
-PY
+        --work-dir "$d/default_window" "$d/long_old.mp4" "$d/long_new_460.mp4" 2>&1); rc=$?
+    (( rc == 0 )) && grep -q '^Ranges:    50 (00:00:00.834), 460 (00:00:07.674)$' <<<"$out" \
+        || { echo "the default window refused a change 410 frames after the repair (exit $rc): $out"; return 1; }
+    out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.8342 \
+        --work-dir "$d/default_window_late" "$d/long_old.mp4" "$d/long_new_660.mp4" 2>&1); rc=$?
+    (( rc == 1 )) && grep -q '^Window:    1 differing frame(s) OUTSIDE 0..650 ' <<<"$out" \
+        || { echo "the default window accepted a change 610 frames after the repair (exit $rc): $out"; return 1; }
     out=$(printf 'n\n' | timeout 120 script -qec \
         "$ROOT/compare/compare_reencode.sh --work-dir $d/stop $d/old.mp4 $d/new.mp4" /dev/null 2>&1); rc=$?
     (( rc == 3 )) || { echo "declining the prompt should exit 3, got $rc: $out"; return 1; }
