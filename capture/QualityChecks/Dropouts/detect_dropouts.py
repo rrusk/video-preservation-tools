@@ -488,19 +488,24 @@ def probe_fps(input_file: str) -> float:
     Probe the frame rate of input_file via ffprobe.
 
     Parses the avg_frame_rate fraction (e.g. "60000/1001" → 59.94,
-    "30000/1001" → 29.97) from the first video stream.  Falls back to
-    FPS_FALLBACK if ffprobe is unavailable or the stream has no fps.
+    "30000/1001" → 29.97) from the first video stream, or for DV its
+    r_frame_rate: FFmpeg reports a raw DV stream's avg_frame_rate as its
+    1/60000 time base, and DV runs at a constant rate, which r_frame_rate
+    gives.  Falls back to FPS_FALLBACK if ffprobe is unavailable or the
+    stream has no fps.
     """
     cmd = [
         "ffprobe", "-v", "error",
         "-select_streams", "v:0",
-        "-show_entries", "stream=avg_frame_rate",
-        "-of", "default=noprint_wrappers=1:nokey=1",
+        "-show_entries", "stream=codec_name,r_frame_rate,avg_frame_rate",
+        "-of", "default=noprint_wrappers=1",
         input_file,
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        raw = result.stdout.strip()
+        fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        key = "r_frame_rate" if fields.get("codec_name") == "dvvideo" else "avg_frame_rate"
+        raw = fields.get(key, "").strip()
         if "/" in raw:
             num, den = raw.split("/")
             if int(den) != 0:
@@ -956,15 +961,13 @@ def probe_dimensions(input_file: str) -> tuple[int, int]:
         "ffprobe", "-v", "error",
         "-select_streams", "v:0",
         "-show_entries", "stream=width,height",
-        "-of", "csv=s=x:p=0",
+        "-of", "default=nw=1:nk=1",
         input_file,
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        raw = result.stdout.strip()
-        if "x" in raw:
-            w, h = raw.split("x")
-            return int(w), int(h)
+        w, h = result.stdout.split()
+        return int(w), int(h)
     except Exception:
         pass
     print(f"WARNING: could not probe dimensions from {input_file}; "
@@ -1023,7 +1026,7 @@ def probe_codec(input_file: str) -> str:
     """The first video stream's codec name ("dvvideo", "mpeg2video", ...),
     or "" when it cannot be probed."""
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
-           "-show_entries", "stream=codec_name", "-of", "csv=p=0", input_file]
+           "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", input_file]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout.strip()
     except Exception:

@@ -425,7 +425,7 @@ def probe(args):
 start = probe(["-show_entries", "format=start_time", "-of", "csv=p=0"]).strip()
 start = float(start) if start not in ("", "N/A") else 0.0
 out = probe(["-select_streams", "v:0", "-read_intervals", f"{max(0.0, start + t - 1.0)}%{start + t + 1.0}",
-             "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
+             "-show_entries", "frame=best_effort_timestamp_time", "-of", "default=nw=1:nk=1"])
 times = [float(x) - start for x in out.split() if x.strip() not in ("", "N/A")]
 if times:
     print(f"{min(times, key=lambda x: abs(x - t)):.6f}")

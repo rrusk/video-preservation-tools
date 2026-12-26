@@ -510,7 +510,7 @@ fi
 case "$TARGET_EXT" in
     mkv) command -v mkvpropedit >/dev/null 2>&1 || die "mkvpropedit not found (sudo apt install mkvtoolnix)" ;;
     mp4|MP4)
-        command -v MP4Box >/dev/null 2>&1 || die "MP4Box not found (sudo apt install gpac)"
+        command -v MP4Box >/dev/null 2>&1 || die "MP4Box not found (install it with install_gpac.sh, at the top of this repository)"
         command -v ffprobe >/dev/null 2>&1 || die "ffprobe not found (sudo apt install ffmpeg)"
         ;;
     *) die "unsupported file format: $TARGET_EXT (only mkv and mp4 are supported)" ;;

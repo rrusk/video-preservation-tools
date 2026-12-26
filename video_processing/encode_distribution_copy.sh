@@ -37,6 +37,9 @@
 #   Source colour metadata is preserved by default; missing tags stay
 #   unspecified. --smpte170m explicitly labels known NTSC SD material. It
 #   changes metadata only, without converting the picture's colour space.
+#   An RGB source is converted to YUV with the BT.709 matrix from 1280 wide
+#   or over 576 lines and SMPTE 170M below (SMPTE 170M with --smpte170m),
+#   labelled with that matrix; its primaries and transfer are kept.
 #   --help, -h               Show this help.
 # ==============================================================================
 
@@ -70,6 +73,9 @@ Description:
   Encode a broadly compatible yuv420p H.264 distribution copy.
   Preserve source colour metadata by default, including BT.709 HD tags.
   Missing colour metadata stays unspecified; no colour standard is guessed.
+  An RGB source is converted with the BT.709 matrix from 1280 wide or over
+  576 lines and SMPTE 170M below, labelled with that matrix; its primaries
+  and transfer are kept.
   OUTPUT defaults to INPUT's directory, as <input-stem>_crf20.mp4 at CRF 20.
   The source is kept; an existing output is refused.
 
@@ -190,6 +196,59 @@ trap 'exit 1' HUP INT TERM
 SOURCE_PIX_FMT=$(ffprobe -v error -select_streams v:0 \
     -show_entries stream=pix_fmt \
     -of default=noprint_wrappers=1:nokey=1 "$INPUT_FILE" 2>/dev/null || echo "unknown")
+SOURCE_COLOUR=$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=color_space,color_transfer,color_primaries \
+    -of default=noprint_wrappers=1:nokey=1 "$INPUT_FILE" | paste -sd, -)
+
+# An RGB or palette source has no YUV matrix to carry over.
+SOURCE_IS_RGB=false
+if ffprobe -v error -show_pixel_formats \
+        -show_entries pixel_format=name:pixel_format_flags=rgb,palette -of flat |
+        awk -F= -v fmt="\"$SOURCE_PIX_FMT\"" '
+            $1 ~ /\.name$/ { mine = ($2 == fmt); next }
+            mine && $1 ~ /\.flags\.(rgb|palette)$/ && $2 == 1 { found = 1 }
+            END { exit !found }'; then
+    SOURCE_IS_RGB=true
+fi
+
+VIDEO_FILTER="setpts=PTS-STARTPTS"
+EXPECTED_COLOUR=$SOURCE_COLOUR
+COLOUR_PLAN="source metadata preserved; missing tags stay unspecified"
+# Without an override, FFmpeg carries the decoded frames' colour properties
+# through setpts and libx264. Never relabel HD as SD or guess untagged input.
+#
+# An RGB source has no matrix to keep: the conversion to yuv420p chooses one,
+# and the output must carry the label of the one it used. It is the matrix
+# players assume for unlabelled video of that size, BT.709 from 1280 wide or
+# over 576 lines and SMPTE 170M below, or SMPTE 170M with --smpte170m. The
+# source's primaries and transfer are kept.
+if [[ "$SOURCE_IS_RGB" == true ]]; then
+    read -r SOURCE_WIDTH SOURCE_HEIGHT < <(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=width,height -of default=nw=1:nk=1 "$INPUT_FILE" | paste -sd' ' -)
+    [[ "$SOURCE_WIDTH" =~ ^[0-9]+$ && "$SOURCE_HEIGHT" =~ ^[0-9]+$ ]] || {
+        echo "[ERROR] Could not read the source's frame size." >&2; exit 1;
+    }
+    RGB_MATRIX=smpte170m
+    if [[ "$APPLY_COLOR_TAGS" != true ]] && (( SOURCE_WIDTH >= 1280 || SOURCE_HEIGHT > 576 )); then
+        RGB_MATRIX=bt709
+    fi
+    # scale names its BT.601 matrix bt470bg, the same coefficients as SMPTE
+    # 170M; setparams gives the matrix the name chosen here.
+    VIDEO_FILTER+=",scale=out_color_matrix=$RGB_MATRIX:out_range=limited,format=yuv420p"
+    VIDEO_FILTER+=",setparams=colorspace=$RGB_MATRIX"
+    EXPECTED_COLOUR="$RGB_MATRIX,${SOURCE_COLOUR#*,}"
+    COLOUR_PLAN="RGB converted with the $RGB_MATRIX matrix; primaries and transfer preserved"
+fi
+# setparams labels the pictures without changing them, and libx264 writes the
+# labels it finds on the pictures. ffmpeg's output -colorspace would convert
+# the picture to that matrix instead, and its -color_primaries and -color_trc
+# are not written by libx264.
+if [[ "$APPLY_COLOR_TAGS" == true ]]; then
+    VIDEO_FILTER+=",setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m"
+    EXPECTED_COLOUR=smpte170m,smpte170m,smpte170m
+    COLOUR_PLAN="smpte170m tags applied (--smpte170m)"
+    [[ "$SOURCE_IS_RGB" != true ]] || COLOUR_PLAN="RGB converted with the smpte170m matrix; smpte170m tags applied (--smpte170m)"
+fi
 
 SOURCE_AUDIO_CODEC=$(ffprobe -v error -select_streams a:0 \
     -show_entries stream=codec_name \
@@ -219,7 +278,7 @@ esac
 # The origin is the first frame the decoder emits (an open GOP's leading
 # B-frames are skipped, so start_time metadata can name a frame never shown).
 VIDEO_ORIGIN=$(ffprobe -v error -select_streams v:0 \
-    -show_entries frame=best_effort_timestamp_time -of csv=p=0 \
+    -show_entries frame=best_effort_timestamp_time -of default=nw=1:nk=1 \
     -read_intervals '%+#60' "$INPUT_FILE" 2>/dev/null \
     | grep -m1 -E '^[0-9]+([.][0-9]+)?$' || true)
 [[ "$VIDEO_ORIGIN" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
@@ -278,7 +337,7 @@ echo "Output:         $OUTPUT_FILE"
 echo "CRF:            $CRF_VALUE"
 echo "Preset:         $PRESET"
 echo "Output pix_fmt: yuv420p (required for player compatibility)"
-echo "Colorimetry:    $([ "$APPLY_COLOR_TAGS" = true ] && echo "smpte170m tags applied (--smpte170m)" || echo "source metadata preserved; missing tags stay unspecified")"
+echo "Colorimetry:    $COLOUR_PLAN"
 if [[ -z "$SOURCE_AUDIO_CODEC" ]]; then
     echo "Audio:          none detected"
 elif [[ "$AUDIO_NEEDS_REENCODE" == true ]]; then
@@ -302,13 +361,6 @@ if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     exit 0
 fi
 
-COLOR_ARGS=()
-# Without an override, FFmpeg carries the decoded frames' colour properties
-# through setpts and libx264. Never relabel HD as SD or guess untagged input.
-if [[ "$APPLY_COLOR_TAGS" == true ]]; then
-    COLOR_ARGS=(-color_primaries smpte170m -color_trc smpte170m -colorspace smpte170m)
-fi
-
 AUDIO_ARGS=(-c:a copy)
 if [[ "$AUDIO_NEEDS_REENCODE" == true && -n "$SOURCE_AUDIO_CODEC" ]]; then
     AUDIO_ARGS=(-c:a aac -b:a 192k -ac 2)
@@ -317,9 +369,8 @@ fi
 
 ffmpeg -i "$INPUT_FILE" \
     -map 0:v:0 -map 0:a:0? \
-    -vf "setpts=PTS-STARTPTS" \
+    -vf "$VIDEO_FILTER" \
     -c:v libx264 -preset "$PRESET" -crf "$CRF_VALUE" -pix_fmt yuv420p \
-    "${COLOR_ARGS[@]}" \
     "${AUDIO_ARGS[@]}" \
     -movflags +faststart \
     "$OUTPUT_FILE"
@@ -359,6 +410,17 @@ else
     echo "   the output will display at the wrong aspect ratio until fixed"
     echo "   manually, e.g.: fix_sar.py --sar 8:9 \"$OUTPUT_FILE\""
 fi
+
+# Colour labels on the file as delivered, after the SAR edit: matrix,
+# transfer and primaries, as the source has them or as --smpte170m sets them.
+OUTPUT_COLOUR=$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=color_space,color_transfer,color_primaries \
+    -of default=noprint_wrappers=1:nokey=1 "$OUTPUT_FILE" | paste -sd, -)
+[[ "$OUTPUT_COLOUR" == "$EXPECTED_COLOUR" ]] || {
+    echo "[ERROR] Colour verification failed: expected $EXPECTED_COLOUR, found ${OUTPUT_COLOUR:-none}." >&2; exit 1;
+}
+echo ""
+echo "Colorimetry:   verified ($OUTPUT_COLOUR)"
 
 # Audio against picture, on the file as delivered (after the SAR edit), each
 # held to one output picture: the programme audio starts with the first

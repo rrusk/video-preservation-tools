@@ -2446,8 +2446,20 @@ RIGHT_X=$(python3 -c "
 import sys
 print(int(sys.argv[1]) + int(sys.argv[2]))" "${SCREEN_X}" "${WIN_W}")
 
+# A Wayland compositor places every window itself and ignores the position
+# in --geometry. When an X display is also present (XWayland), mpv starts
+# without WAYLAND_DISPLAY, so it opens X11 windows, which GNOME places where
+# --geometry asks. env execs mpv, so $! is still mpv's own process.
+MPV_PLACED=(mpv)
+if [[ -n "${WAYLAND_DISPLAY:-}" && -n "${DISPLAY:-}" ]]; then
+    MPV_PLACED=(env -u WAYLAND_DISPLAY mpv)
+fi
+
 echo "  Screen: ${SCREEN_W}x${SCREEN_H} at +${SCREEN_X}+${SCREEN_Y}${DISPLAY_SCREEN:+ ($DISPLAY_SCREEN)}"
 echo "  Each window: ${WIN_W}x${WIN_H}"
+if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ]]; then
+    echo "  Windows: placed by the desktop; a Wayland session without XWayland gives no way to position them"
+fi
 echo ""
 
 # ==============================================================================
@@ -2904,7 +2916,7 @@ except:
         DIFF_LEFT_LABEL="$LEFT_LABEL" \
         DIFF_RIGHT_LABEL="$RIGHT_LABEL" \
         DIFF_LEFT_SEEK_BASE="$DIFF_SEEK_BASE" \
-        mpv \
+        "${MPV_PLACED[@]}" \
             ${SOFTWARE_RENDER:+--vo=x11} \
             --title="$DIFF_TITLE" \
             --geometry="${DIFF_WIN_W}x${DIFF_WIN_H}+${SCREEN_X}+${SCREEN_Y}" \
@@ -3861,7 +3873,7 @@ DUAL_RESUME_FILE="$RESUME_JSON" \
 DUAL_LOG_FILE="${SESSION_DIR}/mpv_dual.log" \
 DUAL_DEBUG_LOG="${DEBUG_MODE:-}" \
 DUAL_VERSION="$VERSION" \
-mpv \
+"${MPV_PLACED[@]}" \
     ${SOFTWARE_RENDER:+--vo=x11} \
     --input-ipc-server="$LEFT_SOCKET" \
     --script="$LUA_SCRIPT" \
@@ -3900,7 +3912,7 @@ DUAL_RESUME_FILE="$RESUME_JSON" \
 DUAL_LOG_FILE="${SESSION_DIR}/mpv_dual.log" \
 DUAL_DEBUG_LOG="${DEBUG_MODE:-}" \
 DUAL_VERSION="$VERSION" \
-mpv \
+"${MPV_PLACED[@]}" \
     ${SOFTWARE_RENDER:+--vo=x11} \
     --input-ipc-server="$RIGHT_SOCKET" \
     --script="$LUA_SCRIPT" \

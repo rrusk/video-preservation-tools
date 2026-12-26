@@ -278,7 +278,7 @@ if $use_frontier; then
         base=$(basename "$out_file")
         [[ "$base" =~ ^([0-9]{8}) ]] || continue
         key="${BASH_REMATCH[1]}"
-        [[ "$key" > "$frontier" ]] && frontier="$key"
+        (( 10#$key > 10#$frontier )) && frontier="$key"
     done < <(find -L "$OUTPUT_ROOT" -maxdepth 1 -type f -name '*.mp4' ! -name '*.unverified.*' 2>/dev/null)
     say "Processing frontier: ${frontier} (latest produced day)"
     say ""
@@ -320,7 +320,7 @@ for day_name in "${day_list[@]}"; do
     mapfile -t outputs < <(find_day_outputs "$day_key")
     if [[ ${#outputs[@]} -eq 0 ]]; then
         if $use_frontier; then
-            if [[ ! "$day_key" > "$frontier" ]]; then
+            if (( 10#$day_key <= 10#$frontier )); then
                 echo "GAP   [$day_name] No output but later days are done — possible skip."
                 (( gap_days++ )) || true
                 gap_day_names+=("$day_name")

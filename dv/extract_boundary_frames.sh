@@ -256,7 +256,7 @@ echo ""
 mapfile -t PTS_VALUES < <(ffprobe -v error -select_streams v:0 \
     -show_entries frame=best_effort_timestamp_time \
     -read_intervals "${SEEK_START}%${SEEK_END}" \
-    -of csv=p=0 "$INPUT")
+    -of default=nw=1:nk=1 "$INPUT")
 
 if [[ "${#PTS_VALUES[@]}" -ne "$COUNT" ]]; then
     echo "[WARN] ffprobe found ${#PTS_VALUES[@]} frame(s) in the window but" >&2

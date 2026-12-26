@@ -1,9 +1,12 @@
 """Decoded audio windows with the demuxer's timing, and conservative matching.
 
-FFmpeg 4.4's audio_decode_frame uses av_rescale_delta: even with -copyts,
-ashowinfo can report a continuous sample clock in place of packet timing.
-Use packet positions to join decoded samples back to ffprobe's decoded frames.
-No resampling, timestamp reset, or asynchronous sample correction is allowed.
+ffmpeg's decoder output keeps a continuous sample clock (av_rescale_delta):
+even with -copyts, the timestamp ashowinfo reports for an audio frame can
+differ from the stream's own by up to one stream tick, half a millisecond
+either way in Matroska. Each decoded frame is therefore joined to ffprobe's
+decoded frame at the same time, within that tolerance, and takes ffprobe's
+timestamp; decoded PCM joins at ffprobe's sample at its time. No resampling,
+timestamp reset, or asynchronous sample correction is allowed.
 """
 from __future__ import annotations
 
@@ -35,13 +38,12 @@ def audio_stream(info):
 
 
 class Window:
-    def __init__(self, audio, pts, counts, rate, positions=None, sample_numbers=None):
+    def __init__(self, audio, pts, counts, rate, sample_numbers=None):
         self.audio = np.asarray(audio, dtype=np.float64)
         self.pts = np.asarray(pts, dtype=np.float64)
         self.counts = np.asarray(counts, dtype=np.int64)
         self.starts = np.r_[0, np.cumsum(self.counts)]
         self.rate = rate
-        self.positions = positions
         self.sample_numbers = sample_numbers
         if self.starts[-1] != len(audio) or not len(pts):
             raise ValueError("decoded frame/sample counts disagree")
@@ -85,50 +87,112 @@ def decode_window(path, start, duration=20, info=None):
                "-map", "0:a:0", "-vn", "-sn", "-dn", "-af",
                "aformat=sample_fmts=flt:channel_layouts=mono,ashowinfo",
                "-c:a", "pcm_f32le", "-f", "f32le", "-"])
-    decoded = re.findall(r"pts:(-?\d+) pts_time:\S+ pos:(-?\d+).*?rate:(\d+) nb_samples:(\d+)",
+    # ashowinfo's pts counts samples: the filter graph's audio time base is
+    # 1/sample rate. pts_time, rounded to six digits, confirms it.
+    decoded = re.findall(r"pts:(-?\d+) pts_time:(\S+) .*?rate:(\d+) nb_samples:(\d+)",
                          raw.stderr.decode(errors="replace"))
     before = max(0.0, begin - 30)
     frames = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "a:0",
                             "-read_intervals", f"{before:.9f}%+{length + 70:.9f}",
                             "-show_frames", "-show_entries",
-                            "frame=pts,best_effort_timestamp,pkt_pos,nb_samples",
+                            "frame=pts,best_effort_timestamp,nb_samples",
                             "-of", "json", str(path)]).stdout)["frames"]
-    by_pos = {}
-    for index, f in enumerate(frames):
-        if f.get("pkt_pos") in (None, "N/A", "-1"):
-            continue  # MPEG-PS decoder preroll can lack a packet position.
-        pos = int(f["pkt_pos"])
-        by_pos.setdefault(pos, []).append(index)
     tb = Fraction(stream["time_base"])
-    pts, counts, positions = [], [], []
+    exact = []
+    for f in frames:
+        timestamp = f.get("pts", f.get("best_effort_timestamp"))
+        exact.append(None if timestamp in (None, "N/A") else int(timestamp) * tb)
+    native = [None if t is None else float(t) for t in exact]
+    sizes = [int(f["nb_samples"]) for f in frames]
+    # One stream tick, and a sample for rounding to samples: far less than the
+    # time between two audio frames, so no frame can match its neighbour.
+    tolerance = float(tb) + 1 / rate
+    # PCM has no frames of its own, only packets of samples, and where they
+    # start depends on where reading started: after a seek, ffmpeg's packets
+    # can start part-way into ffprobe's. A decoded PCM chunk therefore joins
+    # at the sample of ffprobe's frames that has its time, and may run on into
+    # the frames that follow where each starts exactly where the one before it
+    # ends, so that its samples' times are theirs. Exactly: a time base too
+    # coarse to show that there is no gap, such as Matroska's milliseconds,
+    # does not let a chunk run on. Any other decoded frame must be one of
+    # ffprobe's.
+    pcm = stream["codec_name"].startswith("pcm_")
+
+    def joins(index, offset, seconds, count):
+        """Whether a decoded chunk at `seconds` starts `offset` samples into
+        ffprobe's frame `index`, and its `count` samples lie in its frames."""
+        if index >= len(frames) or native[index] is None:
+            return False
+        if abs(native[index] + offset / rate - seconds) > tolerance:
+            return False
+        if not pcm:
+            return offset == 0 and count <= sizes[index]
+        end = offset + count
+        while end > sizes[index]:
+            following = index + 1
+            if (following >= len(frames) or exact[following] is None
+                    or exact[index] + Fraction(sizes[index], rate) != exact[following]):
+                return False
+            end -= sizes[index]
+            index = following
+        return True
+
+    def frame_at(seconds):
+        """The one frame of ffprobe's a decoded chunk at `seconds` can start
+        in, and how many samples into it; None if there is not exactly one."""
+        if pcm:
+            near = [index for index, t in enumerate(native)
+                    if t is not None and t - tolerance <= seconds < t + sizes[index] / rate - tolerance]
+        else:
+            near = [index for index, t in enumerate(native)
+                    if t is not None and abs(t - seconds) <= tolerance]
+        if len(near) != 1:
+            return None
+        return near[0], round((seconds - native[near[0]]) * rate)
+
+    pts, counts = [], []
     discarded_prefix = 0
     cursor = None
-    first_position = int(decoded[0][1]) if decoded else None
-    for _, pos_text, decoded_rate, count_text in decoded:
-        pos, count = int(pos_text), int(count_text)
+    for pts_text, time_text, decoded_rate, count_text in decoded:
+        count = int(count_text)
         if int(decoded_rate) != rate:
             raise ValueError("sample rate changed in decoded window")
+        seconds = int(pts_text) / rate
+        if abs(seconds - float(time_text)) > 1e-5 * max(1.0, abs(seconds)):
+            raise ValueError("ashowinfo's timestamps do not count samples")
+        if cursor is not None and not joins(*cursor, seconds, count):
+            if seconds >= start:
+                raise ValueError(f"cannot associate decoded audio at {seconds:.6f}s with native timestamps")
+            # A seek into an MPEG program stream can land inside a group of
+            # frames that share one timestamp, and ffmpeg counts the times of
+            # those before it back from it, which can be a frame out. Where
+            # the decoded frames stop following ffprobe's before the window's
+            # start, the join starts again from there.
+            discarded_prefix += sum(counts)
+            pts, counts, cursor = [], [], None
         if cursor is None:
-            candidates = by_pos.get(pos, [])
-            # A seek can enter a PES group part-way through. Start on the
-            # next known group; retain subsequent unknown-position frames
-            # by sequence and verify every later known position as an anchor.
-            if not candidates or (pos == first_position and len(candidates) > 1):
+            # The first decoded frame ffprobe also has at that time starts the
+            # join, and every later one must follow ffprobe's. Frames before
+            # it, such as a first frame a decoder trims after the seek, are
+            # dropped.
+            cursor = frame_at(seconds)
+            if cursor is None or not joins(*cursor, seconds, count):
+                cursor = None
                 discarded_prefix += count
                 continue
-            cursor = candidates[0]
-        if cursor >= len(frames):
-            raise ValueError("decoded audio exceeds native frame metadata")
-        f = frames[cursor]
-        native_pos = f.get("pkt_pos")
-        native_pos = -1 if native_pos in (None, "N/A") else int(native_pos)
-        if pos != native_pos or count > int(f["nb_samples"]):
-            raise ValueError(f"cannot associate decoded audio at byte {pos} with native timestamps")
-        cursor += 1
-        timestamp = int(f.get("pts", f["best_effort_timestamp"]))
-        pts.append(float(timestamp * tb))
+        index, offset = cursor
+        pts.append(native[index] + offset / rate)
         counts.append(count)
-        positions.append(pos)
+        if pcm:
+            offset += count
+            while index < len(frames) and offset >= sizes[index]:
+                offset -= sizes[index]
+                index += 1
+            cursor = index, offset
+        else:
+            cursor = index + 1, 0
+    if not pts:
+        raise ValueError("no decoded audio could be associated with native timestamps")
     numbers = None
     if stream["codec_name"] == "aac" and stream.get("profile") == "LC":
         from mp4_timing import read_timing
@@ -149,7 +213,7 @@ def decode_window(path, start, duration=20, info=None):
             raise ValueError("AAC frame does not use the supported 1024-sample block size")
         numbers = indices*1024-skip
     return Window(np.frombuffer(raw.stdout, dtype="<f4")[discarded_prefix:],
-                  pts, counts, rate, positions, numbers)
+                  pts, counts, rate, numbers)
 
 
 def correlate(reference, candidate, search_samples):

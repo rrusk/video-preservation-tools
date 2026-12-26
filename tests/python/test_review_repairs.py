@@ -191,11 +191,13 @@ def test_each_place_shows_its_stills_then_captured_beside_repaired_slowed(repair
         frame = luma(clip, 720 + R.SPLIT + 720, n)
         assert (frame[200:211, gap] > 40).all() == marked and (frame[300:, gap] < 30).all()
     # Still interlaced bottom field first, as the DV: in the stream and each frame.
+    # bt is ffmpeg's label for interleaved bottom-first frames (Matroska
+    # FieldOrder 14), which the tools here read as bottom field first.
     probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#3",
                             "-show_entries", "stream=field_order:frame=interlaced_frame,top_field_first",
                             "-of", "json", str(clip)], check=True, capture_output=True, text=True).stdout
     probe = json.loads(probe)
-    assert probe["streams"][0]["field_order"] == "bb"
+    assert probe["streams"][0]["field_order"] == "bt"
     assert {(f["interlaced_frame"], f["top_field_first"]) for f in probe["frames"]} == {(1, 0)}
     assert "parity=bff" in R.MOTION_KEYS and "r script-message rr-jump" in R.MOTION_KEYS
     assert "RIGHT script-message rr-next" in R.STILLS_KEYS                  # past the last still: the motion

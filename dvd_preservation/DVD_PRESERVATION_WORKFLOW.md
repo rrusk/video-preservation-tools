@@ -35,11 +35,14 @@ corruption).
 
 ## Dependencies
 
-All available via `apt` on Ubuntu/Debian:
+All but MP4Box are available via `apt` on Ubuntu 26.04. MP4Box comes from
+[install_gpac.sh](../install_gpac.sh), which builds it from GPAC's source:
 
 ```bash
-sudo apt install ffmpeg mkvtoolnix gpac ogmtools lsdvd xxhash python3 \
-                 python3-pil tesseract-ocr poppler-utils mpv udisks2 mediainfo
+sudo apt install ffmpeg mkvtoolnix ogmtools lsdvd xxhash python3 \
+                 python3-pil tesseract-ocr poppler-utils mpv udisks2 mediainfo \
+                 build-essential pkg-config git zlib1g-dev
+./install_gpac.sh    # from the repository's top folder
 ```
 
 Not every script needs every package — each one runs its own dependency
@@ -470,8 +473,8 @@ With no processing options, `dvd_transcode.sh` converts the extracted MPG to an
 MP4 at the source resolution, with the same defaults as `enhance_video.sh`.
 Interlaced video is converted to field-rate progressive H.264 (about 59.94 fps,
 `bwdif` mode 1) at CRF 20 with preset `slower`, and audio is transcoded to AAC
-192k for broad playback compatibility. It applies no denoise, deblock, dering,
-sharpening, bottom mask, or scaling. `--mode0` gives about 29.97 fps instead:
+192k for broad playback compatibility. It applies no denoise, sharpening,
+bottom mask, or scaling. `--mode0` gives about 29.97 fps instead:
 one frame per field pair, a smaller file with less-smooth motion.
 
 ```bash
@@ -787,10 +790,11 @@ installed version.
 
 **`MP4Box` not found**
 
-The binary is `MP4Box` (capital M, capital B), from the `gpac` package:
+The binary is `MP4Box` (capital M, capital B), from GPAC. Ubuntu 26.04 has
+no gpac package; build and install it from the repository's top folder:
 
 ```bash
-sudo apt install gpac
+./install_gpac.sh
 which MP4Box
 ```
 

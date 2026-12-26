@@ -233,7 +233,7 @@ class Uncovered:
         batch's 90x60 grey pictures, and every embedded audio stream in full."""
         luma = self._run(blob, "-vf", "scale=90:60,format=gray", "-f", "rawvideo", "-")
         probed = subprocess.run(["ffprobe", "-v", "error", "-f", "dv", "-i", "-", "-select_streams", "a",
-                                 "-show_entries", "stream=channels", "-of", "csv=p=0"], input=blob,
+                                 "-show_entries", "stream=channels", "-of", "default=nw=1:nk=1"], input=blob,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=False)
         if probed.returncode != 0:
             return luma, None

@@ -159,13 +159,13 @@ validate_fixture() {
     local actual_video actual_audio actual_channels actual_frames
 
     actual_video=$(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=codec_name -of csv=p=0 "$WORK_DIR/$fixture")
+        -show_entries stream=codec_name -of default=nw=1:nk=1 "$WORK_DIR/$fixture")
     actual_audio=$(ffprobe -v error -select_streams a:0 \
-        -show_entries stream=codec_name -of csv=p=0 "$WORK_DIR/$fixture")
+        -show_entries stream=codec_name -of default=nw=1:nk=1 "$WORK_DIR/$fixture")
     actual_channels=$(ffprobe -v error -select_streams a:0 \
-        -show_entries stream=channels -of csv=p=0 "$WORK_DIR/$fixture")
+        -show_entries stream=channels -of default=nw=1:nk=1 "$WORK_DIR/$fixture")
     actual_frames=$(ffprobe -v error -count_frames -select_streams v:0 \
-        -show_entries stream=nb_read_frames -of csv=p=0 "$WORK_DIR/$fixture")
+        -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$WORK_DIR/$fixture")
 
     [[ $actual_video == "$expected_video" ]] || {
         printf '[ERROR] %s video codec: expected %s, found %s\n' \
@@ -220,7 +220,7 @@ awk -v c="$clean_min" -v d="$damaged_min" 'BEGIN { exit !(c > 25 && d < 20 && c 
 # The long MPEG-2 fixture exists to exercise GOP-boundary logic, so its GOP
 # count is the property worth asserting, not just its length.
 keyframes=$(ffprobe -v error -select_streams v:0 -show_frames \
-    -show_entries frame=key_frame -of csv=p=0 "$WORK_DIR/interlaced_long.mpg" \
+    -show_entries frame=key_frame -of default=nw=1:nk=1 "$WORK_DIR/interlaced_long.mpg" \
     2>/dev/null | grep -c '^1')
 if (( keyframes < 5 )); then
     printf '[ERROR] interlaced_long.mpg has %s keyframe(s); expected several GOPs\n' \

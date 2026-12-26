@@ -19,7 +19,7 @@ env:
 jobs:
   checks:
     name: Lint, unit and conformance checks
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       # Hosted runners vary in speed from run to run on the same code. Each job
@@ -35,9 +35,6 @@ jobs:
         run: |
           echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
           echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-check-records" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.10'
       - uses: actions/setup-node@v7
         with:
           node-version: '20.20.0'
@@ -45,10 +42,13 @@ jobs:
         run: |
           sudo apt-get update
           xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
-      - name: Install isolated Python environment
+      - name: Install MP4Box
+        # Ubuntu 26.04 has no gpac package: build the release the tools use.
+        run: ./install_gpac.sh
+      - name: Make the test environment
+        # .venv sees Ubuntu's numpy, OpenCV and Pillow and adds the test tools.
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-dev.txt
+          tests/setup_env.sh
           # Prefer Ubuntu's media/lint tools over runner-provided versions.
           # Later GITHUB_PATH entries take precedence.
           {
@@ -68,7 +68,7 @@ jobs:
     # takes the files whose names contain "repair", the other everything
     # else, so a new test file always runs in exactly one of them.
     name: Python tests (${{ matrix.part.name }})
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -90,9 +90,6 @@ jobs:
         run: |
           echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
           echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-python-records" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.10'
       - uses: actions/setup-node@v7
         with:
           node-version: '20.20.0'
@@ -100,10 +97,13 @@ jobs:
         run: |
           sudo apt-get update
           xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
-      - name: Install isolated Python environment
+      - name: Install MP4Box
+        # Ubuntu 26.04 has no gpac package: build the release the tools use.
+        run: ./install_gpac.sh
+      - name: Make the test environment
+        # .venv sees Ubuntu's numpy, OpenCV and Pillow and adds the test tools.
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-dev.txt
+          tests/setup_env.sh
           # Prefer Ubuntu's media/lint tools over runner-provided versions.
           # Later GITHUB_PATH entries take precedence.
           {
@@ -111,10 +111,16 @@ jobs:
             dirname "$(command -v node)"
             echo "$GITHUB_WORKSPACE/.venv/bin"
           } >> "$GITHUB_PATH"
-      - name: Install test browser
-        run: python -m playwright install --with-deps chromium
       - name: Check mount namespace support
-        run: unshare --user --map-root-user --mount true
+        # test_repair_sessions.py builds a stand-in read-only drive in a user
+        # and mount namespace. Ubuntu's AppArmor restricts unprivileged user
+        # namespaces; when that stops unshare here, the restriction is lifted
+        # on this runner only, and the second unshare fails the job if
+        # namespaces are still unavailable.
+        run: |
+          unshare --user --map-root-user --mount true \
+            || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user --mount true
       - name: Generate synthetic fixtures for Python probes
         run: ./tests/fixtures/generate_fixtures.sh
       - name: Python tests
@@ -123,7 +129,7 @@ jobs:
 
   functional:
     name: Functional tests
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - name: Describe runner hardware
@@ -137,17 +143,17 @@ jobs:
         run: |
           echo "VIDEO_PRESERVATION_ROOT=$RUNNER_TEMP/VideoPreservation" >> "$GITHUB_ENV"
           echo "VPT_TEST_CACHE_DIR=$RUNNER_TEMP/vpt-functional-records" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.10'
       - name: Install system tools
         run: |
           sudo apt-get update
           xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
-      - name: Install isolated Python environment
+      - name: Install MP4Box
+        # Ubuntu 26.04 has no gpac package: build the release the tools use.
+        run: ./install_gpac.sh
+      - name: Make the test environment
+        # .venv sees Ubuntu's numpy, OpenCV and Pillow and adds the test tools.
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-dev.txt
+          tests/setup_env.sh
           {
             echo /usr/bin
             echo "$GITHUB_WORKSPACE/.venv/bin"

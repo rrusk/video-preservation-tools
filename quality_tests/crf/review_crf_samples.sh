@@ -246,7 +246,7 @@ while ((index < TOTAL)); do
 
     if ((WIPE == 1)); then
         wipe_frames=$(ffprobe -v error -select_streams v:0 -count_packets \
-            -show_entries stream=nb_read_packets -of csv=p=0 "$left_file")
+            -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$left_file")
         [[ $wipe_frames =~ ^[0-9]+$ && $wipe_frames -gt 1 ]] || die "cannot count wipe frames: $left_file"
         wipe_last_frame=$((wipe_frames - 1))
         # Same proven frame-driven blend used by render_video_comparison.sh:

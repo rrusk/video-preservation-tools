@@ -953,7 +953,7 @@ compute_psnrf() {
     # Needed to turn frame numbers into timestamps; probed once per file.
     local FPS_RAW FPS
     FPS_RAW=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
-        -of csv=p=0 "$INFILE" 2>/dev/null) || FPS_RAW=""
+        -of default=nw=1:nk=1 "$INFILE" 2>/dev/null) || FPS_RAW=""
     FPS=$(awk -v r="$FPS_RAW" 'BEGIN {
         n = split(r, a, "/")
         printf "%.9f", (n == 2 && a[2] + 0 != 0) ? a[1] / a[2] : 0
@@ -1189,13 +1189,16 @@ find_peak() {
 # Return the first video stream's actual average frame rate as a decimal.
 # Alignment trims are measured in frames, so converting the audio time offset
 # must use the rate of the specific log being trimmed rather than assuming
-# NTSC 29.97 fps.
+# NTSC 29.97 fps. For DV it is r_frame_rate: FFmpeg reports a raw DV stream's
+# average rate as its 1/60000 time base, and DV runs at a constant rate.
 probe_fps_decimal() {
     local FILE="$1" RATE
     RATE=$(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=avg_frame_rate \
-        -of default=noprint_wrappers=1:nokey=1 \
-        "$FILE" 2>/dev/null || true)
+        -show_entries stream=codec_name,r_frame_rate,avg_frame_rate \
+        -of default=noprint_wrappers=1 "$FILE" 2>/dev/null |
+        awk -F= '{ v[$1] = $2 }
+            END { print (v["codec_name"] == "dvvideo" ? v["r_frame_rate"] : v["avg_frame_rate"]) }' \
+        || true)
     [[ -n "$RATE" && "$RATE" != "0/0" ]] || return 1
     awk -v rate="$RATE" 'BEGIN {
         split(rate, p, "/")

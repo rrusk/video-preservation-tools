@@ -397,7 +397,7 @@ else                                   echo "  [MISS] MP4Box          -- MP4 cha
                                        echo "                           Required to add chapters to MP4 output."
                                        echo "                           Note: MP4 chapter insertion always requires"
                                        echo "                           a remux pass (new file); MKV does not."
-                                       echo "                           sudo apt install gpac"; fi
+                                       echo "                           install_gpac.sh, at the top of this repository"; fi
 
 if [[ $VIRTUAL_TITLE_MODE -eq 1 ]]; then
     [[ $HAVE_LSDVD -eq 1 ]] \
@@ -1546,7 +1546,7 @@ fi
 # it does not retain a second copy.
 if (( TIMESTAMPS_REPAIRED == 0 )); then
     _pts_reset=$(ffprobe -v error -select_streams v:0 \
-        -show_entries packet=pts_time -of csv=p=0 "$OUTPUT_FILE" 2>/dev/null | \
+        -show_entries packet=pts_time -of default=nw=1:nk=1 "$OUTPUT_FILE" 2>/dev/null | \
         awk '
             $1 != "N/A" {
                 current = $1 + 0
@@ -2282,7 +2282,7 @@ else
     echo "  Chapters must be added manually to the desired output."
     [[ -f "$CHAPTER_PY" ]] && echo "  Inspect disc structure: cat $(basename "$CHAPTER_PY")"
     [[ $HAVE_MKVTOOLNIX -eq 0 ]] && echo "  Install mkvtoolnix : sudo apt install mkvtoolnix"
-    [[ $HAVE_MP4BOX     -eq 0 ]] && echo "  Install MP4Box     : sudo apt install gpac"
+    [[ $HAVE_MP4BOX     -eq 0 ]] && echo "  Install MP4Box     : install_gpac.sh, at the top of this repository"
 fi
 
 echo ""

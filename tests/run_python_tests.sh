@@ -67,13 +67,17 @@ done
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT" || exit 1
+# The test environment from tests/setup_env.sh, when there is one.
+# shellcheck source=tests/lib/python_env.sh
+source "$ROOT/tests/lib/python_env.sh"
+use_repo_venv "$ROOT"
 
 if ! python3 -c 'import pytest' 2>/dev/null; then
     if $REQUIRE_DEPS; then
-        printf '[ERROR] pytest is not installed; install it (python3 -m pip install --user pytest).\n' >&2
+        printf '[ERROR] pytest is not installed; make the test environment with tests/setup_env.sh.\n' >&2
         exit 1
     fi
-    printf 'pytest is not installed; the Python tests were skipped.\n'
+    printf 'pytest is not installed; the Python tests were skipped. Make the test environment with tests/setup_env.sh.\n'
     exit 0
 fi
 

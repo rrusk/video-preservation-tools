@@ -350,7 +350,7 @@ detect_scan_type() {
     FRAME_FLAGS=$(ffprobe -v error -select_streams v:0 \
         -read_intervals '%+#50' \
         -show_entries frame=interlaced_frame \
-        -of csv=p=0 \
+        -of default=nw=1:nk=1 \
         "$FILE" 2>/dev/null || true)
 
     if grep -qx '1' <<< "$FRAME_FLAGS"; then

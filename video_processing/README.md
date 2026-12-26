@@ -48,9 +48,12 @@ The encoder preserves source colour metadata: labels telling a player how to
 interpret the colours, including BT.709 for high-definition (HD) video.
 Missing labels stay unspecified. `--smpte170m` overrides those labels for
 material known to use the NTSC standard-definition (SD) colour standard;
-changing labels does not convert the colours. `--aac` makes a stereo AAC
-track; leave it out to copy compatible audio and preserve its channel layout
-where timing permits.
+changing labels does not convert the colours. An RGB source, such as frames
+from an image sequence, has to be converted for H.264: the encoder uses the
+BT.709 conversion for video at least 1280 pixels wide or more than 576 lines
+high, and SMPTE 170M for smaller video, and labels the result to match.
+`--aac` makes a stereo AAC track; leave it out to copy compatible audio and
+preserve its channel layout where timing permits.
 
 After the command reports success, inspect and watch the result:
 
@@ -85,14 +88,14 @@ overall bitrate at the end of the `Duration:` line, such as
 
 | What the video is | What to look for | Profile | Why |
 |---|---|---|---|
-| A Hi8 or Video8 tape captured as DV through a Digital8 camcorder | `dvvideo`, from an analog tape | `hi8dv` | Moderate noise reduction for tape grain, and deblocking for DV's compression. |
-| A VHS tape captured as DV through a camcorder's S-Video passthrough | `dvvideo`, captured over S-Video | `vhsdv` | Stronger colour-noise reduction for VHS colour noise, and deblocking for DV's compression. |
+| A Hi8 or Video8 tape captured as DV through a Digital8 camcorder | `dvvideo`, from an analog tape | `hi8dv` | Moderate noise reduction for tape grain. |
+| A VHS tape captured as DV through a camcorder's S-Video passthrough | `dvvideo`, captured over S-Video | `vhsdv` | Stronger colour-noise reduction for VHS colour noise. |
 | A VHS tape captured as DV through a camcorder's composite passthrough | `dvvideo`, captured over composite | `vhsdv_composite` | As `vhsdv`, with more colour-noise reduction for the dot crawl and colour fringing a composite connection adds. |
-| A native Digital8 or MiniDV recording, or a DVD of one | `dvvideo`, or `mpeg2video` when you know the camera was digital | `dv` | Lighter noise reduction, suited to a clean digital original, with full deblocking and deringing. |
-| A tape copied to DVD by a DVD recorder | `mpeg2video`, below 7000 kb/s (often 4000–5000) | `balanced` | Moderate noise reduction, and light deblocking for the blocks DVD compression leaves at this bitrate. |
-| A tape copied to DVD at a high-quality setting | `mpeg2video`, 7000 kb/s or more | `dvd_hq` | Little blocking at this bitrate, so lighter noise reduction and no deblocking, which keeps more real detail. |
-| A very noisy DVD transfer, one made through a composite connection, or a long-play DVD setting | noise still visible with `balanced`, or a low bitrate | `aggressive` | Stronger noise reduction, with full deblocking and deringing. |
-| A lossless capture from the [Hauppauge path](../capture/Video_Capture.md#hauppauge-usb-capture) | `ffv1` in an MKV | `dvd_hq`, as a starting point | No profile is tuned for lossless captures. They have no compression blocks to remove, and `dvd_hq` is the only cleanup profile without deblocking. |
+| A native Digital8 or MiniDV recording, or a DVD of one | `dvvideo`, or `mpeg2video` when you know the camera was digital | `dv` | Lighter noise reduction, suited to a clean digital original. |
+| A tape copied to DVD by a DVD recorder | `mpeg2video`, below 7000 kb/s (often 4000–5000) | `balanced` | Moderate noise reduction. |
+| A tape copied to DVD at a high-quality setting | `mpeg2video`, 7000 kb/s or more | `dvd_hq` | Little blocking at this bitrate, so lighter noise reduction than `balanced`, which keeps more real detail. |
+| A very noisy DVD transfer, one made through a composite connection, or a long-play DVD setting | noise still visible with `balanced`, or a low bitrate | `aggressive` | Stronger noise reduction. |
+| A lossless capture from the [Hauppauge path](../capture/Video_Capture.md#hauppauge-usb-capture) | `ffv1` in an MKV | `dvd_hq`, as a starting point | No profile is tuned for lossless captures, and `dvd_hq` has the lightest noise reduction of the cleanup profiles. |
 | Any video with white ghost lines or ringing around dark edges | seen on playback | `halo` | Heavy noise reduction that suppresses ringing, and no sharpening, which would bring it back. |
 | A clean digital recording: a phone, an AVCHD or other HD camera, or a finished video | `h264` or `hevc`, often HD | don't enhance | Filters made for tape noise only soften it. Make a [compatibility copy](#start-with-an-existing-video) instead. |
 

@@ -305,7 +305,7 @@ for target in "${target_videos[@]}"; do
         *.mkv) has_mkv=1 ;;
     esac
 done
-(( has_mp4 == 0 )) || command -v MP4Box >/dev/null 2>&1 || die "MP4Box not found (sudo apt install gpac)"
+(( has_mp4 == 0 )) || command -v MP4Box >/dev/null 2>&1 || die "MP4Box not found (install it with install_gpac.sh, at the top of this repository)"
 (( has_mkv == 0 )) || command -v mkvpropedit >/dev/null 2>&1 || die "mkvpropedit not found (sudo apt install mkvtoolnix)"
 
 log "Preflighting $TOTAL_TARGETS target video file(s)..."

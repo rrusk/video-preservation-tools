@@ -11,7 +11,7 @@
 #              for a final kept output rather than AI upscaler input.
 #
 #              Provides a fully deterministic alternative to AI enhancement:
-#              deinterlace, denoise, deblock, and Lanczos upscale in a single
+#              deinterlace, denoise, sharpen, and Lanczos upscale in a single
 #              pass with no neural network involvement.
 #
 #              All source probing is done inline via ffprobe/ffmpeg — there is
@@ -234,14 +234,14 @@ if [ "$#" -eq 0 ] || [[ "$1" == "--help" ]] || [[ "$1" == "-h" ]]; then
     echo "                       non-AI reference."
     echo ""
     echo "  balanced             Hi8/S-Video -> DVD (~4.6Mbps)."
-    echo "                       Moderate denoise, temporal stability, fast deblock."
+    echo "                       Moderate denoise, temporal stability."
     echo ""
     echo "  aggressive           Heavy noise, composite-in captures, low-bitrate DVD."
-    echo "                       Strong spatial denoise, full deblock+dering."
+    echo "                       Strong spatial denoise."
     echo "                       Use when balanced leaves visible noise."
     echo ""
     echo "  dvd_hq               High-bitrate (~8Mbps) DVD capture of analog tape."
-    echo "                       Light hqdn3d grain/chroma denoise with no deblocking;"
+    echo "                       Lighter hqdn3d grain/chroma denoise than balanced;"
     echo "                       intended for comparison against balanced on HQ MPG."
     echo ""
     echo "  halo                 White ghost lines / ringing around dark edges."
@@ -249,12 +249,11 @@ if [ "$#" -eq 0 ] || [[ "$1" == "--help" ]] || [[ "$1" == "-h" ]]; then
     echo "                       with --sharpen — it would reintroduce edge artifacts."
     echo ""
     echo "  dv                   MiniDV / Digital8 / DV AVI sources."
-    echo "                       Light-moderate denoise, full deblock+dering for DCT"
-    echo "                       block artifacts."
+    echo "                       Light-moderate denoise and gentle sharpening."
     echo ""
     echo "  hi8dv                Hi8 tape via Digital8/FireWire DV capture."
     echo "                       No MPEG-2 artifacts (DVD authoring step bypassed)."
-    echo "                       Moderate denoise targeting tape grain, full deblock."
+    echo "                       Moderate denoise targeting tape grain."
     echo ""
     echo "  vhsdv                VHS via camcorder passthrough (S-Video input)."
     echo "                       Stronger chroma spatial denoise vs hi8dv for VHS"
@@ -516,8 +515,11 @@ fi
 #   hqdn3d=luma_sp:chroma_sp:luma_tmp:chroma_tmp
 #     luma_sp / chroma_sp:   spatial (within-frame) denoise strength
 #     luma_tmp / chroma_tmp: temporal (between-frame) denoise strength
-#   pp=fd   fast deblock (handles MPEG-2/DVD macroblocking)
-#   pp=ac   full deblock + dering (stronger; suits DV DCT artifacts)
+#
+# No profile deblocks or deinterlaces a second time. FFmpeg's pp deblocking
+# got no quantiser values from the decoder here, so it ran at its weakest
+# setting and changed the picture by a few levels at most; FFmpeg 8 no longer
+# has it. bwdif, ahead of the profile in the chain, is the only deinterlacer.
 
 declare -A PROFILES_30FPS=()
 declare -A PROFILES_60FPS=()
@@ -527,60 +529,60 @@ declare -A PROFILE_DESCRIPTIONS=()
 # the non-AI reference a cleanup profile or an AI copy is compared with.
 PROFILES_30FPS["none"]=""
 PROFILES_60FPS["none"]=""
-PROFILE_DESCRIPTIONS["none"]="No denoise, deblock, sharpening, or scaling profile filters."
+PROFILE_DESCRIPTIONS["none"]="No denoise, sharpening, or scaling profile filters."
 
 # balanced: luma_sp lowered 3->2.5 to match pipeline; unsharp=3:3:0.15 added back.
 # Lanczos handles high-frequency sharpness but unsharp recovers local contrast in
 # shadows that lanczos does not address, matching pipeline tonal depth more closely.
-PROFILES_30FPS["balanced"]="hqdn3d=2.5:3:6:6,pp=fd,unsharp=3:3:0.15"
-PROFILES_60FPS["balanced"]="hqdn3d=2.5:3:3:3,pp=fd,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["balanced"]="Moderate denoise, temporal stability, fast deblock. Hi8/S-Video -> DVD."
+PROFILES_30FPS["balanced"]="hqdn3d=2.5:3:6:6,unsharp=3:3:0.15"
+PROFILES_60FPS["balanced"]="hqdn3d=2.5:3:3:3,unsharp=3:3:0.15"
+PROFILE_DESCRIPTIONS["balanced"]="Moderate denoise, temporal stability. Hi8/S-Video -> DVD."
 
 # dvd_hq: comparison profile for high-bitrate DVD-recorder captures. At about
 # 8Mbps, MPEG blocking should be much less prominent than in the lower-bitrate
-# source balanced targets, so omit pp deblocking and use lighter spatial and
-# temporal hqdn3d strengths. Keep the established cadence rule: temporal
+# source balanced targets, so it uses lighter spatial and temporal hqdn3d
+# strengths than balanced. Keep the established cadence rule: temporal
 # strengths at field rate are half their frame-rate counterparts.
 PROFILES_30FPS["dvd_hq"]="hqdn3d=1.5:2:3:3,unsharp=3:3:0.15"
 PROFILES_60FPS["dvd_hq"]="hqdn3d=1.5:2:1.5:1.5,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["dvd_hq"]="Light analog-grain denoise without deblocking. High-bitrate (~8Mbps) DVD MPG."
+PROFILE_DESCRIPTIONS["dvd_hq"]="Light analog-grain denoise. High-bitrate (~8Mbps) DVD MPG."
 
 # aggressive: luma_sp lowered 4->3 to match pipeline; unsharp=3:3:0.15 added back.
-PROFILES_30FPS["aggressive"]="hqdn3d=3:4:6:6,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["aggressive"]="hqdn3d=3:4:3:3,pp=ac,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["aggressive"]="Strong spatial denoise, full deblock+dering. Heavy noise or composite captures."
+PROFILES_30FPS["aggressive"]="hqdn3d=3:4:6:6,unsharp=3:3:0.15"
+PROFILES_60FPS["aggressive"]="hqdn3d=3:4:3:3,unsharp=3:3:0.15"
+PROFILE_DESCRIPTIONS["aggressive"]="Strong spatial denoise. Heavy noise or composite captures."
 
 # halo: spatial/temporal unchanged from pipeline; unsharp deliberately omitted.
 # Adding unsharp after heavy denoise would reintroduce the edge artifacts this
 # profile exists to suppress. Do not add unsharp here — use --sharpen only if
 # you have verified the halo is fully gone in a --test run.
-PROFILES_30FPS["halo"]="hqdn3d=4:4:8:8,pp=fd"
-PROFILES_60FPS["halo"]="hqdn3d=4:4:4:4,pp=fd"
+PROFILES_30FPS["halo"]="hqdn3d=4:4:8:8"
+PROFILES_60FPS["halo"]="hqdn3d=4:4:4:4"
 PROFILE_DESCRIPTIONS["halo"]="Heavy denoise to suppress ringing/ghosting around dark edges."
 
 # dv: luma_sp lowered 2.5->2 to match pipeline; unsharp=3:3:0.15 added back.
 # DV sources are genuinely sharp — test for ringing before using on clean footage.
-PROFILES_30FPS["dv"]="hqdn3d=2:2.5:4:4,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["dv"]="hqdn3d=2:2.5:2:2,pp=ac,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["dv"]="Light-moderate denoise, full deblock+dering. MiniDV/Digital8/DV AVI."
+PROFILES_30FPS["dv"]="hqdn3d=2:2.5:4:4,unsharp=3:3:0.15"
+PROFILES_60FPS["dv"]="hqdn3d=2:2.5:2:2,unsharp=3:3:0.15"
+PROFILE_DESCRIPTIONS["dv"]="Light-moderate denoise. MiniDV/Digital8/DV AVI."
 
 # hi8dv: luma_sp lowered 3->2 to match pipeline; unsharp=3:3:0.15 added back.
-PROFILES_30FPS["hi8dv"]="hqdn3d=2:3:5:5,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["hi8dv"]="hqdn3d=2:3:2.5:2.5,pp=ac,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["hi8dv"]="Moderate denoise targeting tape grain, full deblock. Hi8 via Digital8/FireWire DV capture."
+PROFILES_30FPS["hi8dv"]="hqdn3d=2:3:5:5,unsharp=3:3:0.15"
+PROFILES_60FPS["hi8dv"]="hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15"
+PROFILE_DESCRIPTIONS["hi8dv"]="Moderate denoise targeting tape grain. Hi8 via Digital8/FireWire DV capture."
 
 # vhsdv: luma_sp lowered 3->2.5, chroma_sp lowered 3.5->3 to match pipeline;
 # unsharp=3:3:0.15 added back for shadow tonal depth.
-PROFILES_30FPS["vhsdv"]="hqdn3d=2.5:3:5:5,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["vhsdv"]="hqdn3d=2.5:3:2.5:2.5,pp=ac,unsharp=3:3:0.15"
+PROFILES_30FPS["vhsdv"]="hqdn3d=2.5:3:5:5,unsharp=3:3:0.15"
+PROFILES_60FPS["vhsdv"]="hqdn3d=2.5:3:2.5:2.5,unsharp=3:3:0.15"
 PROFILE_DESCRIPTIONS["vhsdv"]="Stronger chroma spatial denoise for VHS color-under noise. VHS via camcorder S-Video passthrough."
 
 # vhsdv_composite: luma_sp lowered 3->2.5, chroma_sp lowered 4->3.5 to match
 # pipeline; unsharp=3:3:0.15 added back for shadow tonal depth.
 # The 0.5 chroma_sp gap vs vhsdv is preserved — composite genuinely needs more
 # chroma smoothing than S-Video due to comb filter dot crawl and cross-colour.
-PROFILES_30FPS["vhsdv_composite"]="hqdn3d=2.5:3.5:5:5,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["vhsdv_composite"]="hqdn3d=2.5:3.5:2.5:2.5,pp=ac,unsharp=3:3:0.15"
+PROFILES_30FPS["vhsdv_composite"]="hqdn3d=2.5:3.5:5:5,unsharp=3:3:0.15"
+PROFILES_60FPS["vhsdv_composite"]="hqdn3d=2.5:3.5:2.5:2.5,unsharp=3:3:0.15"
 PROFILE_DESCRIPTIONS["vhsdv_composite"]="Elevated chroma spatial denoise for dot crawl/cross-colour from composite comb filter. VHS via camcorder composite passthrough."
 
 VALID_PROFILES=("none" "balanced" "dvd_hq" "aggressive" "halo" "dv" "hi8dv" "vhsdv" "vhsdv_composite")
@@ -851,7 +853,7 @@ if [[ "$BROKEN_DURATION" == true ]]; then
         -select_streams v:0 \
         -count_packets \
         -show_entries stream=nb_read_packets \
-        -of csv=p=0 \
+        -of default=nw=1:nk=1 \
         "$SOURCE_INPUT" 2>/dev/null || true)
     if [[ "$PKT_COUNT" =~ ^[0-9]+$ ]] && (( PKT_COUNT > 0 )); then
         DURATION_SEC=$(echo "$PKT_COUNT $SOURCE_FPS_FLOAT" | awk '{ printf "%.3f", $1 / $2 }')
@@ -869,7 +871,7 @@ if [[ "$BROKEN_DURATION" == true ]]; then
         -count_frames \
         -select_streams v:0 \
         -show_entries stream=nb_read_frames \
-        -of csv=p=0 \
+        -of default=nw=1:nk=1 \
         "$SOURCE_INPUT" 2>/dev/null || true)
     if [[ "$FRAME_COUNT" =~ ^[0-9]+$ ]] && (( FRAME_COUNT > 0 )); then
         DURATION_SEC=$(echo "$FRAME_COUNT $SOURCE_FPS_FLOAT" | awk '{ printf "%.3f", $1 / $2 }')
@@ -905,7 +907,7 @@ fi
 # own flags: an open GOP's leading B-frames are skipped, so the stream's
 # start_time metadata can name a frame that is never presented.
 VIDEO_ORIGIN=$(ffprobe -v error $FFLAGS -select_streams v:0 \
-    -show_entries frame=best_effort_timestamp_time -of csv=p=0 \
+    -show_entries frame=best_effort_timestamp_time -of default=nw=1:nk=1 \
     -read_intervals '%+#60' "$SOURCE_INPUT" 2>/dev/null \
     | grep -m1 -E '^[0-9]+([.][0-9]+)?$' || true)
 [[ "$VIDEO_ORIGIN" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
@@ -1524,7 +1526,21 @@ if [[ -n "$CHAPTER_KEYFRAME_FILE" ]]; then
     CHAPTER_REBASED_OGM="${CHAPTER_REBASED_OGM#*$'\n'}"
     if [[ -n "$CHAPTER_KEYFRAME_TIMES" ]]; then
         CHAPTER_KEYFRAME_COUNT=$(( $(tr -cd ',' <<< "$CHAPTER_KEYFRAME_TIMES" | wc -c) + 1 ))
-        FORCE_KEYFRAME_ARGS=( -force_key_frames "$CHAPTER_KEYFRAME_TIMES" )
+        # ffmpeg forces the first picture whose time is at or after each time
+        # given, compared exactly. Each mark is given half an output picture
+        # early, so the picture forced is the one nearest the mark: the one
+        # the verification after the encode looks for. A mark given as is
+        # would force the next picture whenever it fell just after one, as a
+        # picture's own time printed to microseconds does.
+        FORCE_KEYFRAME_TIMES=$(awk -v marks="$CHAPTER_KEYFRAME_TIMES" -v rate="$OUTPUT_FPS_RATIONAL" 'BEGIN {
+            n = split(rate, r, "/"); fps = (n == 2 ? r[1] / r[2] : r[1])
+            count = split(marks, mark, ",")
+            for (i = 1; i <= count; i++) {
+                t = mark[i] - 0.5 / fps; if (t < 0) t = 0
+                printf "%s%.6f", (i == 1 ? "" : ","), t
+            }
+        }')
+        FORCE_KEYFRAME_ARGS=( -force_key_frames "$FORCE_KEYFRAME_TIMES" )
     fi
 fi
 
@@ -1692,10 +1708,14 @@ trap 'cleanup_unverified_output 130' INT
 trap 'cleanup_unverified_output 143' TERM
 
 # ffmpeg argument order notes:
-#   $FFLAGS (+genpts) and $LIMIT_CMD (-t 30) are placed BEFORE -i so they
-#   act as input options.
-#     +genpts: regenerates PTS on decode for sources with broken timestamps.
-#     -t N:    limits how much of the source is read (not just output duration).
+#   $FFLAGS (+genpts) is placed BEFORE -i as an input option: it regenerates
+#     PTS on decode for sources with broken timestamps.
+#   $LIMIT_CMD (-t 30) is placed AFTER -i as an output option. An input -t
+#     counts each stream from its own first timestamp, so audio that leads
+#     the picture would end that much early once -af trims the lead-in, and
+#     audio padded up to a late start would run past the picture. On the
+#     output both streams count from the first picture, and ffmpeg stops
+#     reading the source once both have their 30 s.
 #   -threads 0 lets libx264 auto-detect the optimal thread count for the host.
 #   -preset $PRESET_CMD: controls encode speed vs file size. No effect on quality at fixed CRF.
 #   -movflags +faststart is MP4-specific but harmless on MKV (ignored silently).
@@ -1714,7 +1734,7 @@ if [[ -z "$VERIFY_EXISTING" ]]; then
         exit 1
     fi
     OUTPUT_STARTED=true
-    ffmpeg -y $FFLAGS $LIMIT_CMD -i "$SOURCE_INPUT" \
+    ffmpeg -y $FFLAGS -i "$SOURCE_INPUT" $LIMIT_CMD \
         -map 0:v:0 -map '0:a:0?' \
         -vf "$FILTER_CHAIN" \
         $DAR_CMD \
@@ -1782,9 +1802,9 @@ fi
 }
 
 OUTPUT_VIDEO_STREAMS=$(ffprobe -v error -select_streams v \
-    -show_entries stream=index -of csv=p=0 "$OUTPUT_FILE" | awk 'NF { count++ } END { print count+0 }')
+    -show_entries stream=index -of default=nw=1:nk=1 "$OUTPUT_FILE" | awk 'NF { count++ } END { print count+0 }')
 OUTPUT_AUDIO_STREAMS=$(ffprobe -v error -select_streams a \
-    -show_entries stream=index -of csv=p=0 "$OUTPUT_FILE" | awk 'NF { count++ } END { print count+0 }')
+    -show_entries stream=index -of default=nw=1:nk=1 "$OUTPUT_FILE" | awk 'NF { count++ } END { print count+0 }')
 [[ "$OUTPUT_VIDEO_STREAMS" -eq 1 ]] || {
     echo "[ERROR] Stream verification failed: expected 1 video stream, found $OUTPUT_VIDEO_STREAMS." >&2
     exit 1

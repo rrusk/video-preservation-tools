@@ -318,7 +318,7 @@ def main():
     )
     chain = (
         f"setpts=PTS-STARTPTS,bwdif=mode=1:parity={args.parity}:deint=0,format=yuv420p,"
-        "hqdn3d=2:3:2.5:2.5,pp=ac,unsharp=3:3:0.15,"
+        "hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15,"
         f"drawbox bottom {args.mask}px, optional lanczos output scaling"
     )
     document = f"""<!doctype html>

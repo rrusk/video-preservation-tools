@@ -1,8 +1,8 @@
-# Python 3.10 test environment; install in a virtual environment.
-numpy==2.0.2
-opencv-python-headless==4.12.0.88
-Pillow==10.1.0
-pytest==9.1.1
-# Browser tests need Chromium too: python -m playwright install chromium
-playwright==1.58.0
-flake8==6.1.0
+# The test tools, which only the tests and checks use. tests/setup_env.sh
+# installs them into .venv, or updates them there to their latest versions.
+# numpy, OpenCV and Pillow are not here: .venv sees the ones the tools use,
+# Ubuntu's (README.md). CI makes .venv the same way.
+pytest
+# The browser tests also need Chromium, which tests/setup_env.sh downloads.
+playwright
+flake8

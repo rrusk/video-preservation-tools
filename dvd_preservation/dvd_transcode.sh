@@ -271,8 +271,11 @@ fi
 #   hqdn3d=luma_sp:chroma_sp:luma_tmp:chroma_tmp
 #     luma_sp / chroma_sp:   spatial (within-frame) denoise strength
 #     luma_tmp / chroma_tmp: temporal (between-frame) denoise strength
-#   pp=fd   fast deblock (handles MPEG-2/DVD macroblocking)
-#   pp=ac   full deblock + dering (suits DV DCT block artifacts)
+#
+# No profile deblocks or deinterlaces a second time. FFmpeg's pp deblocking
+# got no quantiser values from the decoder here, so it ran at its weakest
+# setting and changed the picture by a few levels at most; FFmpeg 8 no longer
+# has it. bwdif, ahead of the profile in the chain, is the only deinterlacer.
 # ==============================================================================
 declare -A PROFILES_30FPS=() PROFILES_60FPS=() PROFILE_DESCRIPTIONS=()
 
@@ -281,29 +284,28 @@ declare -A PROFILES_30FPS=() PROFILES_60FPS=() PROFILE_DESCRIPTIONS=()
 # The TV or player handles deinterlacing at playback time.
 PROFILE_DESCRIPTIONS["none"]="No prefilter. Interlaced sources are deinterlaced with bwdif (field rate unless --mode0) and AAC; use --interlaced for MBAFF with source audio copied."
 
-PROFILES_30FPS["balanced"]="hqdn3d=2:2:6:6,pp=fd,unsharp=3:3:0.2"
-PROFILES_60FPS["balanced"]="hqdn3d=2:2:3:3,pp=fd,unsharp=3:3:0.2"
-PROFILE_DESCRIPTIONS["balanced"]="Standard DVD: moderate denoise, temporal stability, fast MPEG-2 deblock."
+PROFILES_30FPS["balanced"]="hqdn3d=2:2:6:6,unsharp=3:3:0.2"
+PROFILES_60FPS["balanced"]="hqdn3d=2:2:3:3,unsharp=3:3:0.2"
+PROFILE_DESCRIPTIONS["balanced"]="Standard DVD: moderate denoise, temporal stability."
 
-PROFILES_30FPS["aggressive"]="hqdn3d=3:3:6:6,pp=ac,unsharp=3:3:0.6"
-PROFILES_60FPS["aggressive"]="hqdn3d=3:3:3:3,pp=ac,unsharp=3:3:0.6"
-PROFILE_DESCRIPTIONS["aggressive"]="Strong spatial denoise, full deblock+dering. Heavy noise or low-bitrate DVD."
+PROFILES_30FPS["aggressive"]="hqdn3d=3:3:6:6,unsharp=3:3:0.6"
+PROFILES_60FPS["aggressive"]="hqdn3d=3:3:3:3,unsharp=3:3:0.6"
+PROFILE_DESCRIPTIONS["aggressive"]="Strong spatial denoise. Heavy noise or low-bitrate DVD."
 
-PROFILES_30FPS["halo"]="hqdn3d=4:4:8:8,pp=fd"
-PROFILES_60FPS["halo"]="hqdn3d=4:4:4:4,pp=fd"
+PROFILES_30FPS["halo"]="hqdn3d=4:4:8:8"
+PROFILES_60FPS["halo"]="hqdn3d=4:4:4:4"
 PROFILE_DESCRIPTIONS["halo"]="Heavy denoise to suppress ringing/ghosting around dark edges. No unsharp."
 
 # Digitally-originated DVD: DV, DVCAM, or DVCPRO camera source, never analog.
 # Minimal spatial denoise (1.5:1.5) preserves genuine digital detail that would
-# be smeared by the higher values in balanced/aggressive.  pp=ac targets residual
-# DCT block and mosquito artifacts which occur even at high bitrates; pp=fd would
-# miss the mosquito component.  Temporal at 4:4 (halved to 2:2 at 60fps) handles
-# any residual inter-frame flicker without touching real motion detail.
+# be smeared by the higher values in balanced/aggressive.  Temporal at 4:4
+# (halved to 2:2 at 60fps) handles any residual inter-frame flicker without
+# touching real motion detail.
 # Gentle sharpening (0.15) compensates for mild denoise softening without
 # over-sharpening a source that is already sharp.
-PROFILES_30FPS["dv"]="hqdn3d=1.5:1.5:4:4,pp=ac,unsharp=3:3:0.15"
-PROFILES_60FPS["dv"]="hqdn3d=1.5:1.5:2:2,pp=ac,unsharp=3:3:0.15"
-PROFILE_DESCRIPTIONS["dv"]="Digitally-originated DVD (DV/DVCAM/DVCPRO): minimal spatial denoise, full deblock+dering, gentle sharpen."
+PROFILES_30FPS["dv"]="hqdn3d=1.5:1.5:4:4,unsharp=3:3:0.15"
+PROFILES_60FPS["dv"]="hqdn3d=1.5:1.5:2:2,unsharp=3:3:0.15"
+PROFILE_DESCRIPTIONS["dv"]="Digitally-originated DVD (DV/DVCAM/DVCPRO): minimal spatial denoise, gentle sharpen."
 
 
 # Validate an explicitly supplied profile before the full ffprobe pass.
@@ -486,7 +488,7 @@ SRC_SAR=$(ffprobe -v error -select_streams v:0 \
 
 AUDIO_STREAM_COUNT=$(ffprobe -v error -select_streams a \
     -show_entries stream=index \
-    -of csv=p=0 \
+    -of default=nw=1:nk=1 \
     "$INPUT_VIDEO" 2>/dev/null | wc -l)
 
 if (( AUDIO_STREAM_COUNT == 0 )); then
@@ -593,7 +595,7 @@ if [[ "$BROKEN_DURATION" == true ]]; then
     PKT_COUNT=$(ffprobe -v error \
         -select_streams v:0 -count_packets \
         -show_entries stream=nb_read_packets \
-        -of csv=p=0 \
+        -of default=nw=1:nk=1 \
         "$INPUT_VIDEO" 2>/dev/null || true)
     if [[ "$PKT_COUNT" =~ ^[0-9]+$ ]] && (( PKT_COUNT > 0 )); then
         DURATION_SEC=$(echo "$PKT_COUNT $SOURCE_FPS_FLOAT" | \
@@ -611,7 +613,7 @@ if [[ "$BROKEN_DURATION" == true ]]; then
     FRAME_COUNT=$(ffprobe -v error \
         -count_frames -select_streams v:0 \
         -show_entries stream=nb_read_frames \
-        -of csv=p=0 \
+        -of default=nw=1:nk=1 \
         "$INPUT_VIDEO" 2>/dev/null || true)
     if [[ "$FRAME_COUNT" =~ ^[0-9]+$ ]] && (( FRAME_COUNT > 0 )); then
         DURATION_SEC=$(echo "$FRAME_COUNT $SOURCE_FPS_FLOAT" | \
@@ -658,7 +660,7 @@ fi
 # own flags: an open GOP's leading B-frames are skipped, so the stream's
 # start_time metadata can name a frame that is never presented.
 VIDEO_ORIGIN=$(ffprobe -v error $FFLAGS -select_streams v:0 \
-    -show_entries frame=best_effort_timestamp_time -of csv=p=0 \
+    -show_entries frame=best_effort_timestamp_time -of default=nw=1:nk=1 \
     -read_intervals '%+#60' "$INPUT_VIDEO" 2>/dev/null \
     | grep -m1 -E '^[0-9]+([.][0-9]+)?$' || true)
 [[ "$VIDEO_ORIGIN" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
@@ -998,7 +1000,7 @@ fi
 #
 # bwdif must precede format=yuv420p; it operates on the original interlaced
 # field structure and must see the original pixel format.
-# format=yuv420p normalises before the denoise/deblock chain.
+# format=yuv420p normalises before the profile's denoise and sharpening.
 # drawbox runs at source resolution so mask_pixels always refers to source
 # pixels, regardless of any upstream scaling.
 # ==============================================================================
@@ -1129,8 +1131,8 @@ OUTPUT_FILE="$MP4_FILE"
 TEST_LABEL=""
 LIMIT_CMD=""
 if [[ "$TEST_MODE" == true ]]; then
-    # -t as an input option limits how much of the source is read,
-    # not just the output duration (matching prepare_video.sh behaviour).
+    # An output option, placed after -i: it cuts the clip once audio and
+    # picture both count from the first picture (see the encode notes).
     LIMIT_CMD="-t 30"
     TEST_LABEL=" (TEST MODE -- 30s)"
     OUTPUT_STEM="${INPUT_STEM}_TEST"
@@ -1332,8 +1334,13 @@ fi
 # Encode
 #
 # ffmpeg argument notes:
-#   $FFLAGS (+genpts) and $LIMIT_CMD (-t 30) placed BEFORE -i so they act
-#   as input options (limits how much source is read, not just output duration).
+#   $FFLAGS (+genpts) is placed BEFORE -i as an input option.
+#   $LIMIT_CMD (-t 30) is placed AFTER -i as an output option. An input -t
+#   counts each stream from its own first timestamp, so audio that leads the
+#   picture would end that much early once -af trims the lead-in, and audio
+#   padded up to a late start would run past the picture. On the output both
+#   streams count from the first picture, and ffmpeg stops reading the
+#   source once both have their 30 s.
 #   -threads 0 lets libx264 auto-detect optimal thread count for the host CPU.
 #   -pix_fmt yuv420p ensures consistent output pixel format.
 #   -movflags +faststart moves the MP4 index to the front of the file,
@@ -1353,7 +1360,7 @@ OUTPUT_FILE="$MP4_FILE"
 
 # shellcheck disable=SC2086
 FFMPEG_LOG=$(mktemp /tmp/dvd_enhance_ffmpeg_XXXXXX.log)
-ffmpeg -y $FFLAGS $LIMIT_CMD -i "$INPUT_VIDEO" \
+ffmpeg -y $FFLAGS -i "$INPUT_VIDEO" $LIMIT_CMD \
     -map 0:v:0 -map "0:a:${AUDIO_STREAM}" \
     -vf "$FILTER_CHAIN" \
     $DAR_CMD \

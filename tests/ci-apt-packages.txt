@@ -1,5 +1,6 @@
 bc
 bsdutils
+build-essential
 coreutils
 diffutils
 dvdauthor
@@ -10,7 +11,6 @@ fonts-urw-base35
 gawk
 genisoimage
 git
-gpac
 grep
 imagemagick
 libarchive-tools
@@ -19,7 +19,11 @@ lsdvd
 mediainfo
 mkvtoolnix
 mpv
+pkg-config
 procps
+python3-numpy
+python3-opencv
+python3-pil
 python3-pip
 python3-tk
 python3-venv
@@ -32,3 +36,4 @@ util-linux
 xvfb
 xxhash
 zenity
+zlib1g-dev

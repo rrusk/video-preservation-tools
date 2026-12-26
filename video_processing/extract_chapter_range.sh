@@ -348,7 +348,7 @@ for dep in ffmpeg ffprobe python3; do
 done
 if ! $list_only && ! $dry_run; then
     command -v MP4Box >/dev/null 2>&1 \
-        || { printf '[ERROR] MP4Box not found (sudo apt install gpac)\n' >&2; exit 2; }
+        || { printf '[ERROR] MP4Box not found (install it with install_gpac.sh, at the top of this repository)\n' >&2; exit 2; }
 fi
 
 # The bounds rule is shared, not reimplemented: the wording of the refusal has
@@ -443,7 +443,7 @@ def packets(path, interval):
     rows = []
     for line in result.stdout.splitlines():
         fields = line.split(",")
-        rows.append((fields[0], fields[1].startswith("K"), fields[-1]))
+        rows.append((fields[0], fields[1].startswith("K"), fields[2]))
     return rows
 
 
@@ -661,9 +661,9 @@ PY
         warn "chapter_bounds.py not found; combined chapter bounds were not checked"
     fi
     if [[ -n $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-            -of csv=p=0 -- "$input") ]]; then
+            -of default=nw=1:nk=1 -- "$input") ]]; then
         [[ -n $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-            -of csv=p=0 -- "$WORK_DIR/final.mp4") ]] || die "the audio stream was lost"
+            -of default=nw=1:nk=1 -- "$WORK_DIR/final.mp4") ]] || die "the audio stream was lost"
     fi
     ffmpeg -v error -xerror -i "$WORK_DIR/final.mp4" -f null - >/dev/null 2>&1 \
         || die "the combined output does not decode cleanly"
@@ -840,7 +840,7 @@ IFS=$'\t' read -r from_number to_number requested_start range_end to_eof \
 # ------------------------------------------------------------------ the snap
 local fps frame_duration
 fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
-    -of csv=p=0 -- "$input")
+    -of default=nw=1:nk=1 -- "$input")
 frame_duration=$(awk -v r="$fps" 'BEGIN {
     n = split(r, a, "/"); rate = (n == 2 && a[2] + 0 != 0) ? a[1] / a[2] : 0
     if (rate <= 0) rate = 30
@@ -1026,7 +1026,7 @@ log "Copying the segment..."
 
 local first_key
 first_key=$(ffprobe -v error -select_streams v:0 -read_intervals '%+#1' \
-    -show_entries frame=key_frame -of csv=p=0 -- "$segment" | head -1)
+    -show_entries frame=key_frame -of default=nw=1:nk=1 -- "$segment" | head -1)
 [[ $first_key == 1 ]] \
     || die "the segment does not begin on a keyframe; refusing to publish it"
 
@@ -1091,9 +1091,9 @@ written_chapters=$(ffprobe -v error -show_entries chapter=id \
     || die "expected ${chapter_count} chapters in the output, found ${written_chapters}"
 
 if [[ -n $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-        -of csv=p=0 -- "$input") ]]; then
+        -of default=nw=1:nk=1 -- "$input") ]]; then
     [[ -n $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-        -of csv=p=0 -- "$WORK_DIR/final.mp4") ]] || die "the audio stream was lost"
+        -of default=nw=1:nk=1 -- "$WORK_DIR/final.mp4") ]] || die "the audio stream was lost"
 fi
 
 # The start, by content; see "Containers and the start check". The recorded

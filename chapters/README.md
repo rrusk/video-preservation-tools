@@ -535,7 +535,7 @@ them for the whole batch. It passes the reviewed `chapters.txt` as
 encode itself, and then embeds the same chapters in each MP4. Per-file
 completion records make the batch resumable.
 
-The profile uses `hqdn3d=1.5:2:1.5:1.5` at 60 fps, omits MPEG deblocking, and
+The profile uses `hqdn3d=1.5:2:1.5:1.5` at 60 fps, lighter than `balanced`, and
 exists so the HQ DVD result can be compared directly with `balanced`. Forced
 keyframes add no extra encoding pass and let the later MP4 extractor
 stream-copy at or very near the reviewed marks. `batch_enhance_video.sh` does

@@ -427,7 +427,7 @@ def fix_sar(input_file, expected_sar, dry_run=False):
             raise RuntimeError(f"mkvpropedit failed:\n{result.stderr}")
 
     elif ext == ".mp4":
-        if not check_tool("MP4Box", "sudo apt install gpac"):
+        if not check_tool("MP4Box", "install_gpac.sh, at the top of this repository"):
             raise RuntimeError("MP4Box not available")
         # The w prefix makes MP4Box rewrite the H.264 header as well as the box.
         par = f"{'w' if aspect['h264'] else ''}{sar_num}:{sar_den}"

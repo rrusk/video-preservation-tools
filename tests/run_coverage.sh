@@ -36,6 +36,10 @@ done
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT" || exit 1
+# The test environment from tests/setup_env.sh, when there is one.
+# shellcheck source=tests/lib/python_env.sh
+source "$ROOT/tests/lib/python_env.sh"
+use_repo_venv "$ROOT"
 status=0
 
 # ---------------------------------------------------------------- python
@@ -47,7 +51,7 @@ python3 -c 'import pytest' 2>/dev/null || missing+=("pytest")
 
 if ((${#missing[@]})); then
     printf '  Skipped: not installed: %s\n' "${missing[*]}"
-    printf '  Install with: python3 -m pip install --user coverage pytest pytest-cov\n'
+    printf '  Make the test environment with tests/setup_env.sh, then add these to it:\n      .venv/bin/python -m pip install coverage pytest-cov\n'
 else
     # --cov targets the tool directories, not tests/, so the figure describes
     # the tools rather than the test code measuring them.

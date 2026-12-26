@@ -238,8 +238,8 @@ for line in sys.stdin:
             # falls back to twice the container duration: over-estimating costs
             # only a sparser sheet, while under-estimating loses whole pages.
             counted=$(ffprobe -v error -select_streams v:0 -count_frames \
-                -show_entries stream=nb_read_frames,r_frame_rate -of csv=p=0 \
-                "$vob" 2>/dev/null || true)
+                -show_entries stream=nb_read_frames,r_frame_rate -of default=nw=1:nk=1 \
+                "$vob" 2>/dev/null | paste -sd, - || true)
             container=$(ffprobe -v error -show_entries format=duration \
                 -of csv=p=0 "$vob" 2>/dev/null || true)
             dur=$(PROBE_COUNTED="$counted" PROBE_CONTAINER="$container" python3 -c '

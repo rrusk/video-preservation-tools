@@ -422,7 +422,7 @@ def check_bitrate_health(meta, input_file, fmt=None, is_bob_deinterlaced=False):
                     "-select_streams", "v:0",
                     "-count_packets",
                     "-show_entries", "stream=nb_read_packets",
-                    "-of", "csv=p=0",
+                    "-of", "default=nw=1:nk=1",
                     input_file
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -445,7 +445,7 @@ def check_bitrate_health(meta, input_file, fmt=None, is_bob_deinterlaced=False):
                 "-count_frames",
                 "-select_streams", "v:0",
                 "-show_entries", "stream=nb_read_frames",
-                "-of", "csv=p=0",
+                "-of", "default=nw=1:nk=1",
                 input_file
             ]
             frames = int(subprocess.check_output(cmd).decode().strip())

@@ -77,7 +77,7 @@ def frame_rate(media):
     require("ffprobe")
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", media],
+         "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", media],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
     if "/" in out:
         num, den = out.split("/")
@@ -101,7 +101,7 @@ def duration(media):
 def _probe(media, *entries):
     require("ffprobe")
     return subprocess.run(
-        ["ffprobe", "-v", "error", *entries, "-of", "csv=p=0", media],
+        ["ffprobe", "-v", "error", *entries, "-of", "default=nw=1:nk=1", media],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
 
 

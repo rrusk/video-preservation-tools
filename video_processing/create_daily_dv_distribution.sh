@@ -494,11 +494,15 @@ print(json.dumps({"input": os.environ["VPT_SETTING_DAY"], "output": os.environ["
         fi
         (( ${#source_files[@]} > 0 )) || die "no supported DV capture files found for $day_name"
 
-        local run_work_root work_dir
+        # cleanup() reads run_work_root, work_dir and temp_output, so these
+        # are globals. When set -e ends the script inside a function, bash
+        # leaves the function, and its locals, before it runs the EXIT trap;
+        # only an explicit exit runs the trap with them still in scope.
+        declare -g run_work_root work_dir
         run_work_root=$(run_work_dir "$run_dir")
         mkdir -p -- "$run_work_root" || die "could not create work area: $run_work_root"
         work_dir=$(mktemp -d "${run_work_root}/daily_dv_distribution.XXXXXX")
-        local temp_output=""
+        declare -g temp_output=""
         cleanup() {
             local status=$?
             trap - EXIT INT TERM
@@ -701,12 +705,28 @@ PY
 
     local total_duration
     total_duration=$(awk -v us="$cumulative_us" 'BEGIN {printf "%.3f", us / 1000000}')
+    # ffmpeg forces the first picture whose time is at or after each time
+    # given, compared exactly. Each clip's start is given half an output
+    # picture early, so the picture forced is the one nearest the start: the
+    # clip's first picture. A start rounded up to the microsecond, as about
+    # half of them are, would otherwise force the picture after it.
+    local half_picture
+    half_picture=$(awk -v signature="$reference_signature" -v deint_mode="$deint_mode" 'BEGIN {
+        split(signature, fields, "|"); split(fields[5], rate, "/")
+        printf "%.9f", rate[2] / rate[1] / (deint_mode == 1 ? 4 : 2)
+    }')
     local force_keyframes
-    force_keyframes=$(awk -F '\t' 'NR > 1 {printf "%s%.6f", sep, $1/1000000; sep=","}' "$chapter_table")
+    force_keyframes=$(awk -F '\t' -v half="$half_picture" \
+        'NR > 1 {printf "%s%.6f", sep, $1/1000000 - half; sep=","}' "$chapter_table")
     local sar_filter=${reference_sar/:/\/}
     local video_filter="setpts=PTS-STARTPTS,bwdif=mode=${deint_mode}:parity=1:deint=all"
     (( mask == 0 )) || video_filter+=",drawbox=y=ih-${mask}:h=${mask}:color=black:t=fill"
+    # setparams labels the pictures SMPTE 170M without changing them, and
+    # libx264 writes the labels it finds on the pictures. ffmpeg's output
+    # -colorspace would convert the picture to that matrix instead, and its
+    # -color_primaries and -color_trc are not written by libx264.
     video_filter+=",setsar=${sar_filter},format=yuv420p"
+    video_filter+=",setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m"
 
     printf '\nDaily DV distribution plan\n'
     printf '  Source day:     %s\n' "$day_dir"
@@ -808,7 +828,6 @@ print("|".join(str(x) for x in (
         -map 0:v:0 -map "0:a:${day_audio_rel}" -map_metadata 1 -map_chapters 1
         -vf "$video_filter"
         -c:v libx264 -threads "$threads" -crf "$crf" -preset "$preset"
-        -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m
         -c:a aac -b:a "$audio_bitrate"
         -movflags +faststart
     )
@@ -820,13 +839,17 @@ print("|".join(str(x) for x in (
     local actual_chapters actual_codec actual_audio actual_audio_rate actual_audio_channels
     local actual_sar actual_pix_fmt actual_rate actual_frames expected_frames
     actual_chapters=$(ffprobe -v error -show_chapters -of csv=p=0 "$temp_output" | wc -l)
-    actual_codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$temp_output")
-    actual_audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$temp_output")
-    actual_audio_rate=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of csv=p=0 "$temp_output")
-    actual_audio_channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 "$temp_output")
-    actual_sar=$(ffprobe -v error -select_streams v:0 -show_entries stream=sample_aspect_ratio -of csv=p=0 "$temp_output")
-    actual_pix_fmt=$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt -of csv=p=0 "$temp_output")
-    actual_rate=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$temp_output")
+    actual_codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$temp_output")
+    actual_audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$temp_output")
+    actual_audio_rate=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of default=nw=1:nk=1 "$temp_output")
+    actual_audio_channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$temp_output")
+    actual_sar=$(ffprobe -v error -select_streams v:0 -show_entries stream=sample_aspect_ratio -of default=nw=1:nk=1 "$temp_output")
+    actual_pix_fmt=$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt -of default=nw=1:nk=1 "$temp_output")
+    local actual_colour
+    actual_colour=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$temp_output" | paste -sd, -)
+    actual_rate=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of default=nw=1:nk=1 "$temp_output")
     actual_frames=$(ffprobe -v error -select_streams v:0 -count_packets \
         -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$temp_output")
     # Stored pictures and presented pictures are different counts. An MP4 edit
@@ -851,6 +874,8 @@ print("|".join(str(x) for x in (
     [[ "$actual_audio_channels" == "$expected_audio_channels" ]] || \
         die "audio channel verification failed: expected $expected_audio_channels, found $actual_audio_channels"
     [[ "$actual_pix_fmt" == yuv420p ]] || die "pixel-format verification failed: expected yuv420p, found $actual_pix_fmt"
+    [[ "$actual_colour" == smpte170m,smpte170m,smpte170m ]] || \
+        die "colour verification failed: expected smpte170m for matrix, transfer and primaries, found ${actual_colour:-none}"
     [[ "$actual_sar" == "$reference_sar" ]] || die "SAR verification failed: expected $reference_sar, found $actual_sar"
     [[ "$actual_frames" =~ ^[0-9]+$ && "$actual_frames" -eq "$expected_frames" ]] || \
         die "frame-count verification failed: expected $expected_frames, found ${actual_frames:-unknown}"
@@ -862,6 +887,24 @@ print("|".join(str(x) for x in (
     else
         awk -F/ -v rate="$actual_rate" 'BEGIN {split(rate,a,"/"); r=a[1]/a[2]; exit !(r > 29.8 && r < 30.1)}' || \
             die "frame-rate verification failed: expected approximately 29.97, found $actual_rate"
+    fi
+    # Each clip after the first starts on a keyframe: the picture nearest its
+    # chapter start, so within half an output picture of it, with 2 ms more
+    # for timestamp rounding.
+    if [[ -n "$force_keyframes" ]]; then
+        local keyframe_tolerance missing_keyframes
+        keyframe_tolerance=$(awk -v half="$half_picture" 'BEGIN {printf "%.6f", half + 0.002}')
+        missing_keyframes=$(awk -F '[,\t]' -v tolerance="$keyframe_tolerance" '
+            FILENAME == ARGV[1] { if ($2 ~ /K/ && $1 ~ /^[0-9]+([.][0-9]+)?$/) key[++n] = $1; next }
+            FNR > 1 {
+                start = $1 / 1000000; found = 0
+                for (i = 1; i <= n && !found; i++) { d = key[i] - start; if (d < 0) d = -d; found = (d <= tolerance) }
+                if (!found) printf " %.6fs", start
+            }' <(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags \
+                -of csv=p=0 "$temp_output") "$chapter_table")
+        [[ -z "$missing_keyframes" ]] || \
+            die "keyframe verification failed: no keyframe within ${keyframe_tolerance}s of the clip start(s) at${missing_keyframes}"
+        printf 'Clip keyframes OK: %d clip start(s), each within %ss.\n' "$((chapter_count - 1))" "$keyframe_tolerance"
     fi
 
     local embedded_audio_span output_audio_span audio_tolerance audio_difference

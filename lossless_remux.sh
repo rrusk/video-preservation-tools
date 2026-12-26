@@ -48,13 +48,17 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
 fi
 # fix_sar.py writes the pixel aspect into the MP4 (step 5). It needs MP4Box,
 # and mkvmerge to read an MKV display size that ffprobe does not report.
-local fix_sar tool package
+local fix_sar tool hint
 fix_sar="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/video_processing/fix_sar.py"
 [[ -f $fix_sar ]] || { echo "[ERROR] fix_sar.py not found: $fix_sar" >&2; exit 1; }
 for tool in python3 MP4Box mkvmerge; do
-    case $tool in MP4Box) package=gpac ;; mkvmerge) package=mkvtoolnix ;; *) package=$tool ;; esac
+    case $tool in
+        MP4Box) hint="install it with install_gpac.sh, at the top of this repository" ;;
+        mkvmerge) hint='sudo apt install mkvtoolnix' ;;
+        *) hint="sudo apt install $tool" ;;
+    esac
     command -v "$tool" >/dev/null 2>&1 \
-        || { echo "[ERROR] $tool is required (sudo apt install $package)" >&2; exit 1; }
+        || { echo "[ERROR] $tool is required ($hint)" >&2; exit 1; }
 done
 
 INPUT_FILE="$1"

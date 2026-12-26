@@ -99,12 +99,14 @@ def video_end(path, packets, stream):
     tb = Fraction(stream['time_base'])
     latest = max(int(p['pts']) * tb for p in packets if 'pts' in p)
     seek = max(Fraction(0), latest - 3)
+    # The interval is closed past the last packet: ffprobe reads nothing for
+    # one left open.
     data = json.loads(subprocess.check_output([
-        'ffprobe', '-v', 'error', '-read_intervals', f'{float(seek):.6f}%',
+        'ffprobe', '-v', 'error', '-read_intervals', f'{float(seek):.6f}%{float(latest + 1):.6f}',
         '-select_streams', 'v:0', '-show_frames', '-show_entries',
-        'frame=best_effort_timestamp_time,pkt_duration_time', '-of', 'json', str(path)]))
-    ends = [Fraction(f['best_effort_timestamp_time']) + Fraction(f['pkt_duration_time'])
-            for f in data['frames'] if 'best_effort_timestamp_time' in f and 'pkt_duration_time' in f]
+        'frame=best_effort_timestamp_time,duration_time', '-of', 'json', str(path)]))
+    ends = [Fraction(f['best_effort_timestamp_time']) + Fraction(f['duration_time'])
+            for f in data['frames'] if 'best_effort_timestamp_time' in f and 'duration_time' in f]
     if not ends or max(ends) < latest:
         raise ValueError('could not establish the final decoded picture boundary')
     return max(ends)

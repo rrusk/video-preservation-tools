@@ -172,11 +172,11 @@ verify_synced_copy() {
     local orig=$1 synced=$2 delay=$3 fps=$4 expected_start=$5
     local o_frames o_dur s_frames s_dur s_astart o_size s_size
     IFS=, read -r o_frames o_dur < <(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=nb_frames,duration -of csv=p=0 "$orig")
+        -show_entries stream=nb_frames,duration -of default=nw=1:nk=1 "$orig" | paste -sd, -)
     IFS=, read -r s_frames s_dur < <(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=nb_frames,duration -of csv=p=0 "$synced")
+        -show_entries stream=nb_frames,duration -of default=nw=1:nk=1 "$synced" | paste -sd, -)
     s_astart=$(ffprobe -v error -select_streams a:0 \
-        -show_entries stream=start_time -of csv=p=0 "$synced")
+        -show_entries stream=start_time -of default=nw=1:nk=1 "$synced")
     o_size=$(stat -Lc %s "$orig"); s_size=$(stat -Lc %s "$synced")
     if [[ "$o_frames" != "$s_frames" ]]; then
         echo "     video frame count changed: $o_frames -> $s_frames"; return 1
@@ -465,17 +465,17 @@ ffmpeg -hide_banner -filters 2>/dev/null | grep -E '[[:space:]]ssim[[:space:]]' 
 IFS=, read -r SOURCE_CODEC SOURCE_W SOURCE_H SOURCE_FIELD SOURCE_RATE < <(
     ffprobe -v error -select_streams v:0 -show_entries \
         stream=codec_name,width,height,avg_frame_rate,field_order \
-        -of csv=p=0 "$SOURCE"
+        -of default=nw=1:nk=1 "$SOURCE" | paste -sd, -
 )
 IFS=, read -r ENH_CODEC ENH_RATE ENH_VIDEO_FRAMES < <(
     ffprobe -v error -select_streams v:0 -show_entries \
         stream=codec_name,avg_frame_rate,nb_frames \
-        -of csv=p=0 "$ENHANCED"
+        -of default=nw=1:nk=1 "$ENHANCED" | paste -sd, -
 )
 ENH_DURATION=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ENHANCED")
 [[ "$ENH_DURATION" =~ ^[0-9.]+$ ]] || ENH_DURATION=0
 IFS=, read -r ENH_AUDIO_CODEC ENH_AUDIO_START < <(ffprobe -v error -select_streams a:0 \
-    -show_entries stream=codec_name,start_time -of csv=p=0 "$ENHANCED")
+    -show_entries stream=codec_name,start_time -of default=nw=1:nk=1 "$ENHANCED" | paste -sd, -)
 [[ -n "$ENH_AUDIO_CODEC" ]] || die "enhanced file has no audio stream"
 [[ "$ENH_AUDIO_START" =~ ^-?[0-9.]+$ ]] || ENH_AUDIO_START=0
 
@@ -803,9 +803,9 @@ fi
 mv "$PARTIAL" "$OUTPUT"
 
 IFS=, read -r OUT_VIDEO_CODEC OUT_VIDEO_FRAMES < <(ffprobe -v error -select_streams v:0 \
-    -show_entries stream=codec_name,nb_frames -of csv=p=0 "$OUTPUT")
+    -show_entries stream=codec_name,nb_frames -of default=nw=1:nk=1 "$OUTPUT" | paste -sd, -)
 IFS=, read -r OUT_AUDIO_CODEC OUT_AUDIO_START < <(ffprobe -v error -select_streams a:0 \
-    -show_entries stream=codec_name,start_time -of csv=p=0 "$OUTPUT")
+    -show_entries stream=codec_name,start_time -of default=nw=1:nk=1 "$OUTPUT" | paste -sd, -)
 [[ "$OUT_VIDEO_CODEC" == "$ENH_CODEC" && "$OUT_VIDEO_FRAMES" == "$ENH_VIDEO_FRAMES" ]] ||
     die "output video stream verification failed"
 [[ "$OUT_AUDIO_CODEC" == "$ENH_AUDIO_CODEC" ]] || die "output audio codec verification failed"

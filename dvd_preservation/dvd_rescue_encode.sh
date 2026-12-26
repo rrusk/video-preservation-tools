@@ -251,7 +251,7 @@ seconds_to_hms() {
 # style), so the two tools behave identically for the same input/flag.
 AUDIO_STREAM_COUNT=$(ffprobe -v error -select_streams a \
     -show_entries stream=index \
-    -of csv=p=0 \
+    -of default=nw=1:nk=1 \
     "$INPUT_VIDEO" 2>/dev/null | wc -l)
 if (( AUDIO_STREAM_COUNT == 0 )); then
     echo "[WARN] ffprobe found no audio streams in: $INPUT_VIDEO"
@@ -275,7 +275,7 @@ fi
 AUDIO_FILTER_ARGS=()
 AUDIO_ORIGIN_PLAN="unknown (source start timestamps unreadable): audio left on ffmpeg's container-start rebase"
 VIDEO_ORIGIN=$(ffprobe -v error -select_streams v:0 \
-    -show_entries frame=best_effort_timestamp_time -of csv=p=0 \
+    -show_entries frame=best_effort_timestamp_time -of default=nw=1:nk=1 \
     -read_intervals '%+#60' "$INPUT_VIDEO" 2>/dev/null \
     | grep -m1 -E '^[0-9]+([.][0-9]+)?$' || true)
 FORMAT_START=$(ffprobe -v error -show_entries format=start_time \

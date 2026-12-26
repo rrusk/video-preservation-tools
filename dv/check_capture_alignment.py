@@ -106,7 +106,7 @@ def probe(path, entries, stream=None):
     command = ["ffprobe", "-v", "error"]
     if stream:
         command += ["-select_streams", stream]
-    command += ["-show_entries", entries, "-of", "csv=p=0", path]
+    command += ["-show_entries", entries, "-of", "default=nw=1:nk=1", path]
     return subprocess.run(command, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True).stdout.strip()
 

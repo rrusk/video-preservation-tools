@@ -821,13 +821,17 @@ print(f'{h:02d}:{m:02d}:{sec:06.3f}')
 
 # Return the first video stream's average frame rate as a decimal.  Offset
 # distances shown in frames must follow the actual input rate rather than an
-# assumed NTSC rate.
+# assumed NTSC rate. For DV it is r_frame_rate: FFmpeg reports a raw DV
+# stream's average rate as its 1/60000 time base, and DV runs at a constant
+# rate.
 probe_fps_decimal() {
     local FILE="$1" RATE
     RATE=$(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=avg_frame_rate \
-        -of default=noprint_wrappers=1:nokey=1 \
-        "$FILE" 2>/dev/null || true)
+        -show_entries stream=codec_name,r_frame_rate,avg_frame_rate \
+        -of default=noprint_wrappers=1 "$FILE" 2>/dev/null |
+        awk -F= '{ v[$1] = $2 }
+            END { print (v["codec_name"] == "dvvideo" ? v["r_frame_rate"] : v["avg_frame_rate"]) }' \
+        || true)
     [[ -n "$RATE" && "$RATE" != "0/0" ]] || return 1
     awk -v rate="$RATE" 'BEGIN {
         split(rate, p, "/")
@@ -1136,6 +1140,21 @@ print(";".join("%.6f" % t for t in sorted(set(times))))
 PYEOF
 }
 
+# set_mpv_placed sets MPV_PLACED, the command that starts an mpv whose
+# --geometry position is honoured. A Wayland compositor places every window
+# itself and ignores that position. When an X display is also present
+# (XWayland), mpv starts without WAYLAND_DISPLAY, so it opens X11 windows,
+# which GNOME places where --geometry asks. env execs mpv, so $! is still
+# mpv's own process.
+set_mpv_placed() {
+    MPV_PLACED=(mpv)
+    if [[ -n "${WAYLAND_DISPLAY:-}" && -n "${DISPLAY:-}" ]]; then
+        MPV_PLACED=(env -u WAYLAND_DISPLAY mpv)
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        echo "  Windows: placed by the desktop; a Wayland session without XWayland gives no way to position them"
+    fi
+}
+
 # Get screen dimensions and top-left origin for window placement.
 # If --screen NAME was given, use that xrandr output; otherwise use the primary.
 # xrandr output lines look like:
@@ -1298,6 +1317,7 @@ except Exception:
 
     # One window, 4:3, the screen's full height less the taskbar, centred.
     read -r SCREEN_W SCREEN_H SCREEN_X SCREEN_Y < <(screen_geometry)
+    set_mpv_placed
     win_h=$(( SCREEN_H - 60 ))
     win_w=$(( win_h * 4 / 3 ))
     (( win_w <= SCREEN_W )) || win_w=$SCREEN_W
@@ -1750,7 +1770,7 @@ LUAEOF
     DV_ANN_CHAPTERS_RAW="$CHAPTERS_RAW" \
     DV_ANN_CHAPTERS_TXT="$CHAPTERS_TXT" \
     SCRIPT_VERSION="$SCRIPT_VERSION" \
-    mpv \
+    "${MPV_PLACED[@]}" \
         ${SOFTWARE_RENDER:+--vo=x11} \
         --script="$LUA_SCRIPT" \
         --title="$DV_STEM" \
@@ -2180,7 +2200,7 @@ cleanup_blink_comparators() {
 # deliberately not performed here: the preserved MPG should be fixed once by
 # the DVD preservation tool rather than hidden behind a comparison-only copy.
 PTS_RESET_INFO=$(ffprobe -v error -select_streams v:0 \
-    -show_entries packet=pts_time -of csv=p=0 "$LEFT_FILE" 2>/dev/null | \
+    -show_entries packet=pts_time -of default=nw=1:nk=1 "$LEFT_FILE" 2>/dev/null | \
     awk '
         $1 != "N/A" {
             current = $1 + 0
@@ -3673,6 +3693,7 @@ echo "  Position saved to ${RESUME_JSON} every 60s — resume prompt on next lau
 echo ""
 
 read -r SCREEN_W SCREEN_H SCREEN_X SCREEN_Y < <(screen_geometry)
+set_mpv_placed
 
 # Each window gets half the screen width, full height minus taskbar
 WIN_W=$(python3 -c 'import sys; num=lambda s: float(s) if "." in s else int(s); print(int(num(sys.argv[1])) // 2)' "${SCREEN_W}")
@@ -5801,7 +5822,7 @@ DV_ANN_ALIGNMENT_JSON="$ALIGNMENT_JSON" \
 DV_ANN_LEFT_FILE="$LEFT_FILE" \
 DV_ANN_RIGHT_FILE="$RIGHT_FILE" \
 SCRIPT_VERSION="$SCRIPT_VERSION" \
-mpv \
+"${MPV_PLACED[@]}" \
     ${SOFTWARE_RENDER:+--vo=x11} \
     --input-ipc-server="$LEFT_SOCKET" \
     --script="$LUA_SCRIPT" \
@@ -5849,7 +5870,7 @@ DV_ANN_ALIGNMENT_JSON="$ALIGNMENT_JSON" \
 DV_ANN_LEFT_FILE="$LEFT_FILE" \
 DV_ANN_RIGHT_FILE="$RIGHT_FILE" \
 SCRIPT_VERSION="$SCRIPT_VERSION" \
-mpv \
+"${MPV_PLACED[@]}" \
     ${SOFTWARE_RENDER:+--vo=x11} \
     --input-ipc-server="$RIGHT_SOCKET" \
     --script="$LUA_SCRIPT" \

@@ -189,7 +189,7 @@ PY
             die "chapter verification failed after updating: $media"
     }
     stream_counts() {  # stream_counts <media> -> "<video> <audio> <other>"
-        ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$1" |
+        ffprobe -v error -show_entries stream=codec_type -of default=nw=1:nk=1 "$1" |
             awk '$0 == "video" {v++} $0 == "audio" {a++} \
                  $0 != "video" && $0 != "audio" {o++} \
                  END {printf "%d %d %d", v+0, a+0, o+0}'
@@ -356,22 +356,27 @@ PY
         container_type "$operand" >/dev/null || die "unsupported container (expected MP4 or MKV): $operand"
     done
 
-    local script_dir
+    # cleanup() and preserve_edited_sidecar() read script_dir, work_dir and
+    # the edit-session state below, so these are globals. When set -e ends
+    # the script inside a function, bash leaves the function, and its locals,
+    # before it runs the EXIT trap; only an explicit exit runs the trap with
+    # them still in scope.
+    declare -g script_dir
     script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     local chapters_cmd="$script_dir/chapters.sh"
-    local work_dir
+    declare -g work_dir
     work_dir=$(mktemp -d "${TMPDIR:-/tmp}/daily_chapters.XXXXXX")
     # Edit-session state used by cleanup as well as the normal path. Editing
     # happens in a persistent sidecar beside the video from the outset; /tmp
     # contains verification scratch only. This keeps every completed rename
     # durable even if the process is killed before the viewer returns.
-    local edit_video="" original_raw="" working_raw="" working_ogm=""
-    local recovery_dir="" recovery_media="" edit_finalized=false
+    declare -g edit_video="" original_raw="" working_raw="" working_ogm=""
+    declare -g recovery_dir="" recovery_media="" edit_finalized=false
     # This distinguishes an incomplete sidecar made by this invocation from
     # one found at startup. The former cannot contain user edits because the
     # viewer has not opened yet, so cleanup may remove it; the latter must
     # remain untouched for diagnosis.
-    local recovery_created=false
+    declare -g recovery_created=false
     # A recovery directory is a fixed path derived from the video, so two edits
     # of the same video would otherwise share one sidecar. The lock is held for
     # the life of the session on a file inside that directory: the kernel drops
@@ -397,7 +402,7 @@ PY
     # both complete, which is the first moment an edit can exist. Before that
     # there is nothing to preserve, so a failure to create the sidecar must not
     # be reported as endangered work or hold the temporary directory open.
-    local session_live=false
+    declare -g session_live=false
     preserve_edited_sidecar() {
         [[ "$session_live" == true && "$edit_finalized" == false ]] || return 0
         if [[ ! -d "$recovery_dir" || ! -f "$original_raw" || \

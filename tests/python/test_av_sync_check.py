@@ -190,7 +190,7 @@ def test_a_source_s_end_is_where_its_sound_stops_not_its_padded_last_frame(media
     assert "discard_padding=912" in probe("-select_streams", "a:0", "-show_entries",
                                           "packet=pts:packet_side_data_list", "-of", "compact=p=0")
     origin = float(probe("-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time",
-                         "-read_intervals", "%+#1", "-of", "csv=p=0").split()[0])
+                         "-read_intervals", "%+#1", "-of", "default=nw=1:nk=1").split()[0])
     start = float(probe("-show_entries", "format=start_time", "-of", "csv=p=0"))
     ffmpeg("-i", media / "opus.mkv", "-vf", "setpts=PTS-STARTPTS", "-c:v", "libx264", "-preset", "ultrafast",
            "-af", f"atrim=start={origin - start:.6f},asetpts=PTS-STARTPTS", "-c:a", "aac", media / "from_opus.mp4")

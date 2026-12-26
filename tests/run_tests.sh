@@ -46,6 +46,10 @@ done
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT" || exit 1
+# The test environment from tests/setup_env.sh, when there is one.
+# shellcheck source=tests/lib/python_env.sh
+source "$ROOT/tests/lib/python_env.sh"
+use_repo_venv "$ROOT"
 
 PASS=0; FAIL=0; SKIP=0
 declare -a FAILURES=()

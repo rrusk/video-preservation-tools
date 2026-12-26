@@ -12,12 +12,12 @@
 #                            noise from an S-Video camcorder passthrough capture
 #
 #                hi8
-#                  Profile:  hi8dv — moderate tape-grain denoise and full
-#                            deblock for Hi8 captured through Digital8/FireWire DV
+#                  Profile:  hi8dv — moderate tape-grain denoise for Hi8
+#                            captured through Digital8/FireWire DV
 #
 #                digital8
-#                  Profile:  dv — light-moderate denoise, full DV deblock/dering,
-#                            and gentle sharpening for native Digital8 recordings
+#                  Profile:  dv — light-moderate denoise and gentle
+#                            sharpening for native Digital8 recordings
 #
 #              hi8dv and vhsdv default to an 8px bottom mask. Native Digital8
 #              uses the dv profile's 0px default because it has no analog

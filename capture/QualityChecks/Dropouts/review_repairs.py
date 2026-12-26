@@ -388,15 +388,15 @@ def spans(rows: list[list[int]], gap: int = 2) -> list[tuple[int, int]]:
 
 def side_by_side(captured: str, repaired: str, out: str, marks: dict[int, tuple[list[tuple[int, int]], str]]) -> None:
     """The two clips side by side, losslessly, still interlaced bottom
-    field first: hstack drops the field order, so it is set again on the
-    frames (setfield) and the stream (-field_order), and FFV1 version 3
+    field first: hstack drops the field order, so setfield sets it again
+    on the frames, ffmpeg labels the stream from them, and FFV1 version 3
     (-level 3) keeps it in each frame. In the gap between them, on each
     clip frame of `marks` ({clip frame: (row spans, colour)}), its rows."""
     boxes = "".join(f",drawbox=x=720:y={a}:w={SPLIT}:h={b - a + 1}:color={colour}:t=fill:enable='eq(n,{k})'"
                     for k, (rows, colour) in sorted(marks.items()) for a, b in rows)
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", captured, "-i", repaired, "-filter_complex",
                     f"[0:v]pad=iw+{SPLIT}:ih[a];[a][1:v]hstack=inputs=2{boxes},setfield=bff[v]", "-map", "[v]",
-                    "-c:v", "ffv1", "-level", "3", "-field_order", "bb", "-an", "-y", out], check=True)
+                    "-c:v", "ffv1", "-level", "3", "-an", "-y", out], check=True)
 
 
 def combined(entry: dict) -> bool:

@@ -32,6 +32,10 @@ done
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT" || exit 1
+# The test environment from tests/setup_env.sh, when there is one.
+# shellcheck source=tests/lib/python_env.sh
+source "$ROOT/tests/lib/python_env.sh"
+use_repo_venv "$ROOT"
 PASS=0; FAIL=0; SKIP=0
 declare -a FAILURES=()
 
@@ -417,7 +421,9 @@ conformance() {
         set +e +u +o pipefail
         ((rc == 0)) || echo "sourcing it returns $rc"
         declare -F main >/dev/null || echo "sourcing it leaves main() undefined"
-        changed=$(comm -13 <(sort "$2/before") <(sort "$2/after") | tr -s "[:space:]" " ")
+        # sort and comm both use byte order, so comm sees its input as sorted.
+        changed=$(LC_ALL=C comm -13 <(LC_ALL=C sort "$2/before") <(LC_ALL=C sort "$2/after") \
+            | tr -s "[:space:]" " ")
         [[ -z $changed ]] || echo "sourcing it changes the caller'"'"'s shell: $changed"
         echo END' _ "$path" "$out")
     if [[ $result == *END ]]; then

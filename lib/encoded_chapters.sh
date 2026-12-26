@@ -62,7 +62,7 @@ embed_encoded_chapters() {
     "$ENCODED_CHAPTERS_TOOL" apply --yes "$output" "$ENCODED_CHAPTER_LIST" || return 1
 
     [[ $output == *.mp4 ]] || return 0
-    if ! audio_stream=$(ffprobe -v error -select_streams a:0 -show_entries stream=index -of csv=p=0 "$output"); then
+    if ! audio_stream=$(ffprobe -v error -select_streams a:0 -show_entries stream=index -of default=nw=1:nk=1 "$output"); then
         printf "[ERROR] could not probe the chaptered output's audio: %s\n" "$output" >&2
         return 2
     fi

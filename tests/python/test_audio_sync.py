@@ -165,6 +165,113 @@ def test_mpeg_ps_decoder_preroll_without_packet_positions(media, tmp_path):
     assert .45 < result["placement_samples_median"]/48000 < .6
 
 
+def test_matroska_frames_take_the_stream_times_not_the_decoder_clock(media, tmp_path):
+    # Matroska times audio in whole milliseconds, while ffmpeg's decoded
+    # frames count samples: a 4096-sample PCM frame is 85.333 ms, so the two
+    # differ by up to half a millisecond, and the join must still find every
+    # frame.
+    mkv = tmp_path/"pcm.mkv"
+    ffmpeg("-i", media[0], "-c:a", "pcm_s16le", mkv)
+    window = decode_window(mkv, 2, 4)
+    ms = window.pts*1000
+    assert len(window.pts) > 100 and set(window.counts[:-1]) == {4096}
+    assert np.abs(ms - np.round(ms)).max() < 1e-6
+    assert set(np.round(np.diff(ms)).astype(int)) == {85, 86}
+
+
+@pytest.mark.parametrize("kind", ["wav", "wav44100", "dv", "mp4", "mkv", "mpg"])
+def test_a_seeked_window_joins_the_same_frames_as_one_decoded_from_the_start(media, tmp_path, kind):
+    # From 2 s the window decodes from the start of the file. From 10 s ffmpeg
+    # seeks to a picture or packet near 5 s, so its decoder clock starts
+    # there; every frame it decodes must still join to the stream frame at the
+    # same time, and its sound sit at the same times. In the WAV the seek lands
+    # on 5 s itself, part-way into a packet of the reading from the start, so
+    # the two read the PCM in differently placed packets. In the MPG the seek
+    # lands inside a group of AC3 frames sharing one timestamp. AC3's decoder
+    # dithers with a generator that runs from the first frame it decodes, so
+    # there the samples differ slightly; their times must not.
+    if kind == "wav":
+        path = media[0]
+    elif kind == "wav44100":
+        path = tmp_path/"44100.wav"
+        ffmpeg("-i", media[0], "-ar", "44100", path)
+    elif kind == "dv":
+        path = tmp_path/"tape.dv"
+        # The DV muxer refuses a frame its audio does not fill: 350 frames
+        # (11.7 s) with the audio padded beyond them.
+        ffmpeg("-i", media[1], "-af", "apad=whole_dur=13", "-frames:v", "350", "-target", "ntsc-dv", path)
+    elif kind == "mp4":
+        path = media[1]
+    elif kind == "mkv":
+        path = tmp_path/"pcm.mkv"
+        ffmpeg("-i", media[0], "-c:a", "pcm_s16le", path)
+    else:
+        path = tmp_path/"dvd.mpg"
+        ffmpeg("-i", media[1], "-r", "30000/1001", "-c:v", "mpeg2video", "-c:a", "ac3",
+               "-b:a", "192k", "-f", "mpeg", path)
+    whole, seeked = decode_window(path, 2, 4), decode_window(path, 10, 1)
+    assert whole.pts[0] < .6 and 4 < seeked.pts[0] < 5.1
+    for seconds in seeked.pts:
+        assert whole.times([whole.index_at(seconds)])[0] == pytest.approx(seconds, abs=1e-9)
+    for seconds in (10, 10.5, 11):
+        a, b = whole.index_at(seconds), seeked.index_at(seconds)
+        placed = correlate(whole.audio[a-2000:a+8000], seeked.audio[b-2000:b+8000], 1800)
+        assert placed["conclusive"] and placed["lag_samples"] == 0
+        if kind != "mpg":
+            assert np.array_equal(whole.audio[a:a+4800], seeked.audio[b:b+4800])
+
+
+def test_a_late_wav_window_joins_where_ffprobe_seeks_too(tmp_path):
+    # Past 35 s ffprobe seeks as well, to 30 s before ffmpeg's start, so
+    # neither reads the PCM in packets placed from the start of the file.
+    wav = tmp_path/"long.wav"
+    ffmpeg("-f", "lavfi", "-i", "anoisesrc=r=44100:d=50:a=0.2:c=pink:s=7", wav)
+    late, whole = decode_window(wav, 42, 4), decode_window(wav, 2, 46)
+    assert 36 < late.pts[0] <= 37
+    for seconds in (42, 43.5, 45):
+        a, b = whole.index_at(seconds), late.index_at(seconds)
+        assert np.array_equal(whole.audio[a:a+4410], late.audio[b:b+4410])
+
+
+@pytest.mark.parametrize("time_base, size, second, joins", [
+    ("1/1000", 480, 10, True),          # 10 ms frames, the second at 10 ms
+    ("1/1000", 480, 11, False),         # a 1 ms gap between them
+    ("1/48000", 480, 480, True),        # the same, in samples
+    ("1/48000", 480, 528, False),
+    ("1/1000", 512, 11, False),         # 10.667 ms: milliseconds cannot show there is no gap
+])
+def test_a_pcm_chunk_runs_on_only_into_a_frame_that_starts_where_the_last_ends(
+        monkeypatch, time_base, size, second, joins):
+    # ffprobe's two PCM frames. ffmpeg's chunks: the first half of the first
+    # frame, then one running from there into the second; or, so that the
+    # chunk across the frames is the first, one chunk of both frames.
+    frames = [{"pts": 0, "nb_samples": size}, {"pts": second, "nb_samples": size}]
+
+    class Done:
+        def __init__(self, stdout=b"", stderr=b""):
+            self.stdout, self.stderr = stdout, stderr
+
+    def stand_in(args):
+        if args[0] == "ffprobe":
+            return Done(json.dumps({"frames": frames}).encode())
+        said = "\n".join(f"[Parsed_ashowinfo_1 @ 0x1] n:{n} pts:{pts} pts_time:{pts/48000:.6g} fmt:flt "
+                         f"channels:1 chlayout:mono rate:48000 nb_samples:{count} checksum:0"
+                         for n, (pts, count) in enumerate(chunks))
+        return Done(np.zeros(sum(c for _, c in chunks), "<f4").tobytes(), said.encode())
+
+    monkeypatch.setattr(sys.modules["audio_sync"], "run", stand_in)
+    info = {"streams": [{"codec_type": "audio", "codec_name": "pcm_s16le", "sample_rate": "48000",
+                         "time_base": time_base}]}
+    for chunks in ([(0, size//2), (size//2, size)], [(0, 2*size)]):
+        if joins:
+            window = decode_window("pcm", 0, 1, info)
+            assert window.pts == pytest.approx([pts/48000 for pts, _ in chunks])
+            assert window.times([size+size//4]) == pytest.approx([(size+size//4)/48000])
+        else:
+            with pytest.raises(ValueError, match="associated with native timestamps|cannot associate"):
+                decode_window("pcm", 0, 1, info)
+
+
 def test_unsupported_edit_lists_and_empty_sample_runs_are_refused():
     def box(tag, payload):
         return struct.pack(">I4s", len(payload)+8, tag)+payload

@@ -184,7 +184,12 @@ def needed(requirement, extras):
 
 installed = {}
 for dist in md.distributions():            # sys.path order: the copy python3 loads comes first
-    installed.setdefault(key(dist.metadata["Name"] or ""), dist)
+    # A .dist-info folder without METADATA has no name (Ubuntu 26.04's
+    # python3-tqdm installs one). Nothing can require a nameless distribution,
+    # so it is left out. get() returns None for it where indexing warns.
+    name = dist.metadata.get("Name")
+    if name:
+        installed.setdefault(key(name), dist)
 queue = [(key(d), frozenset()) for name in third_party for d in dist_of.get(name, [])]
 queue += [("pytest", frozenset())]
 queue += [(k, frozenset()) for k, dist in installed.items()

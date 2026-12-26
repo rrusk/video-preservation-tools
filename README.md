@@ -7,7 +7,7 @@ and share.
 
 They run from the command line on Linux and are built on FFmpeg, mpv and
 Python. They grew out of preserving one collection of family tapes and DVDs,
-and are tested on Ubuntu 22.04. Scripts specific to that collection are kept in
+and are tested on Ubuntu 26.04. Scripts specific to that collection are kept in
 [`examples/`](examples/README.md), to copy and adapt.
 
 This repository contains non-AI video-processing tools. AI upscaling is a
@@ -31,13 +31,20 @@ If you already have a checkout, enter that directory instead. Run the example
 commands from this repository root. Replace quoted `/path/to/...` examples
 with your own paths; keep the quotes when a filename contains spaces.
 
-The tools are built on FFmpeg, mpv and Python 3. On Ubuntu, this installs what
-most of them use beyond a standard desktop install:
+The tools are built on FFmpeg, mpv and Python 3. On Ubuntu 26.04, this
+installs what most of them use beyond a standard desktop install:
 
 ```bash
-sudo apt install ffmpeg mpv bc gawk mkvtoolnix gpac mediainfo libimage-exiftool-perl \
-    socat imagemagick xxhash python3-numpy python3-opencv python3-pil python3-tk
+sudo apt install ffmpeg mpv bc gawk mkvtoolnix mediainfo libimage-exiftool-perl \
+    socat imagemagick xxhash python3-numpy python3-opencv python3-pil python3-tk \
+    build-essential pkg-config git zlib1g-dev
+./install_gpac.sh
 ```
+
+Ubuntu 26.04 has no gpac package, so [install_gpac.sh](install_gpac.sh) builds
+the MP4Box the chapter and aspect tools use from GPAC's source, the release
+the tests use, and installs it in `/opt`. The last four apt packages are
+what that build needs.
 
 A few areas need more:
 

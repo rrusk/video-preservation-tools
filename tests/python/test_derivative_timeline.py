@@ -129,7 +129,7 @@ def ffmpeg(*args):
 def first_picture(path):
     """The first picture's time from the container start, as mpv shows it."""
     def probe(*args):
-        return subprocess.run(['ffprobe', '-v', 'error', *args, '-of', 'csv=p=0', str(path)],
+        return subprocess.run(['ffprobe', '-v', 'error', *args, '-of', 'default=nw=1:nk=1', str(path)],
                               capture_output=True, text=True, check=True).stdout.split()
     start = float(probe('-show_entries', 'format=start_time')[0])
     times = probe('-select_streams', 'v:0', '-read_intervals', '%+#3', '-show_entries',

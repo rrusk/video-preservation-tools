@@ -23,10 +23,11 @@ Description:
 
   Written for a re-encode made after a frame repair. Given identical settings
   x264 is deterministic, so frames outside the repair's zone of influence
-  decode bit-identically; the zone spans from the encoder's lookahead before
-  the repaired frame to the next IDR after it, widened by any temporal
-  filters. With --repair-time that window is checked explicitly: every
-  differing frame must fall inside it.
+  decode bit-identically. The zone spans from the encoder's lookahead before
+  the repaired frame to the second IDR after it, widened by any temporal
+  filters: rate control carries the repair's effect on picture complexity
+  through the GOP that follows the repair's own. With --repair-time that
+  window is checked explicitly: every differing frame must fall inside it.
 
   If step 1 finds the encoder settings differ, that premise is gone: every
   frame differs, and step 3 could only confirm it. Step 3 is then skipped
@@ -44,8 +45,9 @@ Options:
                         or HH:MM:SS.mmm). Differences are expected only within
                         --window of the output frame at that time.
   --window BEFORE:AFTER Frames before and after the repair frame allowed to
-                        differ (default 100:400: x264's 60-frame lookahead and
-                        a 250-frame GOP, with margin for temporal filters).
+                        differ (default 100:600: x264's 60-frame lookahead,
+                        and the rest of the repair's 250-frame GOP and the
+                        next one, with margin for temporal filters).
   --psnr-crop W:H:X:Y   Crop applied to both pictures before PSNR, to leave the
                         repaired region out of the measurement; ffmpeg crop
                         syntax, e.g. 720:360:0:120 keeps everything below row
@@ -84,7 +86,7 @@ VERSION="1.0.0"
 main() {
     set -euo pipefail
 
-    local repair_time="" window="100:400" psnr_crop="" min_psnr=45 work_dir="" yes=false
+    local repair_time="" window="100:600" psnr_crop="" min_psnr=45 work_dir="" yes=false
     local -a inputs=()
     while [[ $# -gt 0 ]]; do
         case "$1" in

@@ -311,7 +311,7 @@ if [[ $HAVE_MP4BOX -eq 1 ]]; then
     echo "  [OK]   MP4Box          — MP4 chapter muxing (gpac)"
 else
     echo "  [MISS] MP4Box          — MP4 chapter muxing"
-    echo "                           sudo apt install gpac"
+    echo "                           install_gpac.sh, at the top of this repository"
 fi
 
 if [[ $HAVE_DVDXCHAP -eq 1 ]]; then
@@ -347,6 +347,7 @@ SOURCE_EXT="${CHAPTER_SOURCE##*.}"
 SOURCE_EXT="${SOURCE_EXT,,}"
 
 MISSING_PKGS=()
+NEED_MP4BOX=0
 
 # Container-specific requirement
 if [[ "$EXT" == "mkv" && $HAVE_MKVPROPEDIT -eq 0 ]]; then
@@ -357,7 +358,7 @@ if [[ "$EXT" == "mpg" && ($HAVE_FFMPEG -eq 0 || $HAVE_MKVPROPEDIT -eq 0) ]]; the
     [[ $HAVE_MKVPROPEDIT -eq 0 ]] && MISSING_PKGS+=(mkvtoolnix)
 fi
 if [[ "$EXT" == "mp4" && $HAVE_MP4BOX -eq 0 ]]; then
-    MISSING_PKGS+=(gpac)
+    NEED_MP4BOX=1
 fi
 
 # Source-specific requirement (ISO or directory needs a chapter extractor)
@@ -369,16 +370,23 @@ if [[ "$SOURCE_EXT" == "iso" || -d "$CHAPTER_SOURCE" ]]; then
     fi
 fi
 
-if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
-    echo "  The following packages are required for this operation but are missing:"
-    for pkg in "${MISSING_PKGS[@]}"; do
-        echo "    - $pkg"
-    done
-    echo ""
-    echo "  Install:"
-    echo "    sudo apt install ${MISSING_PKGS[*]}"
-    echo ""
-    echo "Exiting. Install the packages above and re-run."
+if [[ ${#MISSING_PKGS[@]} -gt 0 || $NEED_MP4BOX -eq 1 ]]; then
+    if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
+        echo "  The following packages are required for this operation but are missing:"
+        for pkg in "${MISSING_PKGS[@]}"; do
+            echo "    - $pkg"
+        done
+        echo ""
+        echo "  Install:"
+        echo "    sudo apt install ${MISSING_PKGS[*]}"
+        echo ""
+    fi
+    if [[ $NEED_MP4BOX -eq 1 ]]; then
+        echo "  MP4Box is required for this operation but is missing."
+        echo "  Install it with install_gpac.sh, at the top of this repository."
+        echo ""
+    fi
+    echo "Exiting. Install what is missing above and re-run."
     exit 1
 fi
 

@@ -162,10 +162,10 @@ FILTER_LIST=$("$FFMPEG" -hide_banner -filters 2>/dev/null) || \
 [[ "$FILTER_LIST" =~ [[:space:]]libvmaf[[:space:]] ]] || \
     die "selected FFmpeg lacks libvmaf: $FFMPEG"
 
-SOURCE_CODEC=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$SOURCE")
+SOURCE_CODEC=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$SOURCE")
 [[ "$SOURCE_CODEC" == dvvideo ]] || die "SOURCE_DV must contain DV video (found: ${SOURCE_CODEC:-unknown})"
-SOURCE_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SOURCE")
-SOURCE_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SOURCE")
+SOURCE_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$SOURCE")
+SOURCE_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of default=nw=1:nk=1 "$SOURCE")
 count_video_frames() {
     local file=$1 declared
     declared=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=nb_frames \
@@ -176,7 +176,7 @@ count_video_frames() {
     fi
     printf '[INFO] Container has no frame count; scanning packets: %s\n' "$file" >&2
     "$FFPROBE" -v error -count_packets -select_streams v:0 \
-        -show_entries stream=nb_read_packets -of csv=p=0 "$file"
+        -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$file"
 }
 
 SOURCE_FORMAT=$("$FFPROBE" -v error -show_entries format=format_name -of csv=p=0 "$SOURCE")
@@ -191,9 +191,9 @@ fi
 EXPECTED_FRAMES=$((SOURCE_FRAMES * 2))
 
 FIRST=${CANDIDATES[0]}
-TARGET_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$FIRST")
-TARGET_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$FIRST")
-TARGET_RATE=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$FIRST")
+TARGET_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$FIRST")
+TARGET_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of default=nw=1:nk=1 "$FIRST")
+TARGET_RATE=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of default=nw=1:nk=1 "$FIRST")
 [[ "$TARGET_RATE" == "60000/1001" ]] || die "encoded files must be 60000/1001 fps (found $TARGET_RATE)"
 (( TARGET_W % SOURCE_W == 0 && TARGET_H % SOURCE_H == 0 && TARGET_W / SOURCE_W == TARGET_H / SOURCE_H )) || \
     die "encoded dimensions ${TARGET_W}x${TARGET_H} are not an integer scale of source ${SOURCE_W}x${SOURCE_H}"
@@ -264,9 +264,9 @@ printf '[INFO] Report directory: %s\n' "$OUTPUT_DIR"
 
 for index in "${!CANDIDATES[@]}"; do
     candidate=${CANDIDATES[$index]}
-    width=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$candidate")
-    height=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$candidate")
-    rate=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$candidate")
+    width=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$candidate")
+    height=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of default=nw=1:nk=1 "$candidate")
+    rate=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of default=nw=1:nk=1 "$candidate")
     frames=$(count_video_frames "$candidate")
     [[ "$width:$height:$rate" == "$TARGET_W:$TARGET_H:$TARGET_RATE" ]] || \
         die "candidate contract differs from first encoded file: $candidate"
@@ -287,7 +287,7 @@ for index in "${!CANDIDATES[@]}"; do
         printf '[INFO] Measuring %s (%s of %s)...\n' "$label" "$((index + 1))" "${#CANDIDATES[@]}"
         FILTER="[0:v]setpts=N/(${TARGET_RATE}*TB),format=yuv420p[dist];"
         FILTER+="[1:v]setpts=PTS-STARTPTS,bwdif=mode=1:parity=${PARITY}:deint=0,format=yuv420p,"
-        FILTER+="hqdn3d=2:3:2.5:2.5,pp=ac,unsharp=3:3:0.15"
+        FILTER+="hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15"
         (( MASK == 0 )) || FILTER+=",drawbox=y=ih-${MASK}:h=${MASK}:color=black:t=fill"
         if [[ "$TARGET_W:$TARGET_H" != "$SOURCE_W:$SOURCE_H" ]]; then
             FILTER+=",scale=${TARGET_W}:${TARGET_H}:flags=lanczos"

@@ -9,9 +9,9 @@
 # - --end is frame-exact. The script stream-copies the main body, re-encodes
 #   only the short final span, then verifies the splice.
 # - Start and end are handled in one timestamp-normalization and segment pass.
-# - Split points are verified against an independent packet-level keyframe
-#   scan. If ffmpeg lands on the wrong GOP, the measured error is used for one
-#   retry; otherwise the script aborts without replacing the source.
+# - Splits are made at the packet numbers of keyframes found by a
+#   packet-level scan, then verified against that scan's timestamps. A split
+#   that lands anywhere else aborts the script without replacing the source.
 # - trim_record.json records requested and actual boundaries, start policy,
 #   and the start offset needed to align a frame-exact DV trim.
 #
@@ -28,6 +28,9 @@
 #   MPEG-PS because it can begin mid-GOP.
 # - A two-stage start/end workflow is unnecessary with GOP-rounded start and
 #   doubled the full-file processing time.
+# - Splitting by time (-segment_times) depends on where FFmpeg measures those
+#   times from, which differs between versions (FFmpeg 8 measures from the
+#   stream's first timestamp). Packet numbers don't depend on timestamps.
 #
 # ==============================================================================
 #
@@ -52,9 +55,9 @@
 #
 #              How cuts are made: direct "-ss ... -c copy" input seeking is
 #              unsafe for indexless MPEG-PS and can begin mid-GOP. The script
-#              instead makes one sequential segment-muxer pass, verifies each
-#              split against an independent keyframe scan, and retries once
-#              with the measured correction if ffmpeg lands off target.
+#              instead makes one sequential segment-muxer pass that splits
+#              at keyframe packet numbers from a packet-level scan, and
+#              verifies each split against the scanned keyframe timestamps.
 #
 #              VOB-splice timestamp normalization: dvd_extract.sh joins VOBs
 #              with raw `cat`, so internal timestamps can restart near zero.
@@ -534,7 +537,10 @@ if [[ -n "$START_REQUEST_SECS_EARLY" && -n "$END_REQUEST_SECS_EARLY" ]] && \
 fi
 
 # ------------------------------------------------------------------------------
-# Helper: list every keyframe pts (seconds) in $1, one per line, in order.
+# Helper: list every keyframe of $1's video stream, one per line, in order,
+# as "<pts seconds> <packet number>". The packet number is the keyframe's
+# 0-based position among all of the stream's packets, the count the segment
+# muxer's -segment_frames uses.
 #
 # Uses PACKET-level data (pts_time,flags), not frame-level decode
 # (-skip_frame nokey) -- confirmed on a real disc that frame-level scanning
@@ -551,8 +557,8 @@ scan_keyframes() {
     raw=$(ffprobe -v error -select_streams v:0 \
         -show_entries packet=pts_time,flags -of csv=p=0 "$1" \
         | tr ',' ' ' \
-        | awk '$2 ~ /K/ { print $1 }')
-    valid=$(grep -E '^[0-9]+(\.[0-9]+)?$' <<< "$raw" || true)
+        | awk '$2 ~ /K/ { print $1, NR - 1 }')
+    valid=$(grep -E '^[0-9]+(\.[0-9]+)? [0-9]+$' <<< "$raw" || true)
     raw_count=$([[ -z "$raw" ]] && echo 0 || wc -l <<< "$raw")
     valid_count=$([[ -z "$valid" ]] && echo 0 || wc -l <<< "$valid")
     invalid_count=$((raw_count - valid_count))
@@ -564,23 +570,12 @@ scan_keyframes() {
 }
 
 # ------------------------------------------------------------------------------
-# Helper: return the keyframe pts at 0-based index $2 within newline-separated
-# keyframe list $1. Used to look up the "preceding keyframe" for the segment
-# split-time compensation described in the header.
+# Helper: return line $2 (0-based) of newline-separated list $1: a keyframe's
+# timestamp from KEYFRAMES, or its packet number from KEYFRAME_PACKETS.
 # ------------------------------------------------------------------------------
 nth_keyframe() {
     local list="$1" idx="$2"
     sed -n "$((idx + 1))p" <<< "$list"
-}
-
-# ------------------------------------------------------------------------------
-# Helper: find the 0-based index of $2 within keyframe list $1 (epsilon
-# match, 0.0005s -- ffprobe's pts_time decimal formatting can vary slightly
-# across builds even for the same underlying timestamp).
-# ------------------------------------------------------------------------------
-find_keyframe_index() {
-    local list="$1" val="$2"
-    awk -v v="$val" '{ d = $1 - v; if (d < 0) d = -d; if (d < 0.0005) { print NR - 1; exit } }' <<< "$list"
 }
 
     dir=$(dirname "$INPUT")
@@ -645,7 +640,9 @@ find_keyframe_index() {
 
 
     echo "Scanning keyframes (keyframe-only decode, not a full pass)..."
-    KEYFRAMES=$(scan_keyframes "$NORM_INPUT")
+    KEYFRAME_SCAN=$(scan_keyframes "$NORM_INPUT")
+    KEYFRAMES=$(awk '{ print $1 }' <<< "$KEYFRAME_SCAN")
+    KEYFRAME_PACKETS=$(awk '{ print $2 }' <<< "$KEYFRAME_SCAN")
     [[ -z "$KEYFRAMES" ]] && {
         echo "[ERROR] No keyframes found -- is this a valid MPEG-2 video stream?" >&2
         exit 1
@@ -734,171 +731,137 @@ find_keyframe_index() {
              "(re-encoding ${TAILOUT_DUR}s tail-out)"
     fi
 
-    # Build segment split-time requests and cut, with adaptive retry.
-    # The segment muxer's split-landing behavior isn't a fixed, guaranteed
-    # property of ffmpeg -- confirmed by direct testing it can vary by how
-    # many splits are requested together, so a single calibration split
-    # tested in isolation was tried and disproven. Instead: attempt with a
-    # starting guess (offset 1, the commonly observed case), verify the
-    # actual landing via packet-level keyframe flag and exact pts, and if
-    # off, compute the exact correction from the real observed landing and
-    # retry once. Refuses (original untouched) if the retry also misses.
-    OFFSET_START=1
-    OFFSET_END=1
-    MAX_ATTEMPTS=2
-
-    for ATTEMPT in $(seq 1 "$MAX_ATTEMPTS"); do
-        SPLIT_TIMES=()
-        N_SPLITS_BEFORE_KEPT=0
-        if [[ "$START_KF_IDX" -gt 0 ]]; then
-            START_SPLIT_IDX=$((START_KF_IDX - OFFSET_START))
-            [[ "$START_SPLIT_IDX" -lt 0 ]] && START_SPLIT_IDX=0
-            SPLIT_TIMES+=( "$(nth_keyframe "$KEYFRAMES" "$START_SPLIT_IDX")" )
-            N_SPLITS_BEFORE_KEPT=1
-        fi
-        if [[ -n "$END_KF_IDX" ]]; then
-            END_SPLIT_IDX=$((END_KF_IDX - OFFSET_END))
-            [[ "$END_SPLIT_IDX" -lt 0 ]] && END_SPLIT_IDX=0
-            SPLIT_TIMES+=( "$(nth_keyframe "$KEYFRAMES" "$END_SPLIT_IDX")" )
-        fi
-
-        if [[ "${#SPLIT_TIMES[@]}" -eq 0 ]]; then
-            # Requested bounds don't actually require dropping anything (e.g.
-            # --start before the first keyframe and --end past the last one).
-            echo "[ERROR] Requested --start/--end don't require trimming anything" \
-                 "(both resolve to the file's existing bounds)." >&2
-            exit 1
-        fi
-
-        SPLIT_ARG=$(IFS=,; echo "${SPLIT_TIMES[*]}")
-        [[ "$ATTEMPT" -gt 1 ]] && echo "Retrying with a measured correction (attempt ${ATTEMPT} of ${MAX_ATTEMPTS})..."
-        echo "Cutting via segment muxer (single sequential pass, no seeking)..."
-        rm -f "${WORKDIR}"/seg_*."${ext}"
-        stdbuf -eL ffmpeg -hide_banner -loglevel warning -stats -y \
-            -i "$NORM_INPUT" -c copy -copyts \
-            -f segment -segment_format vob -segment_format_options packetsize=512 -segment_times "$SPLIT_ARG" -reset_timestamps 0 \
-            "${WORKDIR}/seg_%04d.${ext}" 2>&1 | gawk '
-            BEGIN { RS = "\r" }
-            {
-                n = split($0, sublines, "\n")
-                for (i = 1; i <= n; i++) {
-                    line = sublines[i]
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-                    if (line == "") continue
-                    if (line ~ /^frame=/) { printf "\r  %s", line; fflush() }
-                    else                  { printf "\n  %s\n", line; fflush() }
-                }
-            }'
-        echo ""
-
-        mapfile -t SEGMENTS < <(ls "${WORKDIR}"/seg_*."${ext}" 2>/dev/null | sort)
-        if [[ "${#SEGMENTS[@]}" -eq 0 ]]; then
-            echo "[ERROR] Segment cut produced no output files." >&2
-            exit 1
-        fi
-
-        # Kept segment is at N_SPLITS_BEFORE_KEPT (0 if no --start split, else 1).
-        KEPT_IDX="$N_SPLITS_BEFORE_KEPT"
-        if [[ "$KEPT_IDX" -ge "${#SEGMENTS[@]}" ]]; then
-            echo "[ERROR] Expected a kept segment at index ${KEPT_IDX} but only" \
-                 "${#SEGMENTS[@]} segment(s) were produced." >&2
-            exit 1
-        fi
-        KEPT_SEGMENT="${SEGMENTS[$KEPT_IDX]}"
-
-        # Verify the kept segment's first packet is a genuine keyframe at
-        # exactly the expected pts before trusting the cut.
-        # -read_intervals "%+#1" (not piping through "head -1") avoids a
-        # SIGPIPE-under-pipefail abort. tr ',' ' ' (not tr -d) turns the
-        # pts_time,flags separator into whitespace without merging fields.
-        ACTUAL_FIRST=$(ffprobe -v error -select_streams v:0 -read_intervals "%+#1" \
-            -show_entries packet=pts_time,flags -of csv=p=0 "$KEPT_SEGMENT" \
-            | tr ',' ' ')
-        ACTUAL_FIRST_PTS=$(awk '{print $1}' <<< "$ACTUAL_FIRST")
-        ACTUAL_FIRST_FLAGS=$(awk '{print $2}' <<< "$ACTUAL_FIRST")
-
-        START_OK="yes"
-        if [[ "$N_SPLITS_BEFORE_KEPT" -eq 1 ]]; then
-            if [[ "$ACTUAL_FIRST_FLAGS" != *K* ]]; then
-                echo "[ERROR] Kept segment does not start on a keyframe (flags: ${ACTUAL_FIRST_FLAGS})." >&2
-                echo "        Refusing to proceed -- this would produce a corrupted trim." >&2
-                echo "        Original file is untouched." >&2
-                exit 1
-            fi
-            MATCH_OK=$(awk -v a="$ACTUAL_FIRST_PTS" -v b="$START_KF" \
-                'BEGIN { d = a - b; if (d < 0) d = -d; print (d < 0.001) ? "yes" : "no" }')
-            [[ "$MATCH_OK" != "yes" ]] && START_OK="no"
-        fi
-
-        # Confirm the NEXT segment starts exactly at END_KF -- equivalent to
-        # confirming the kept segment ends exactly there.
-        END_OK="yes"
-        if [[ -n "$END_KF" ]]; then
-            NEXT_IDX=$((KEPT_IDX + 1))
-            if [[ "$NEXT_IDX" -ge "${#SEGMENTS[@]}" ]]; then
-                echo "[ERROR] Expected a discarded trailing segment at index ${NEXT_IDX}" \
-                     "but only ${#SEGMENTS[@]} segment(s) were produced." >&2
-                exit 1
-            fi
-            NEXT_FIRST=$(ffprobe -v error -select_streams v:0 -read_intervals "%+#1" \
-                -show_entries packet=pts_time,flags -of csv=p=0 "${SEGMENTS[$NEXT_IDX]}" \
-                | tr ',' ' ')
-            NEXT_FIRST_PTS=$(awk '{print $1}' <<< "$NEXT_FIRST")
-            MATCH_OK=$(awk -v a="$NEXT_FIRST_PTS" -v b="$END_KF" \
-                'BEGIN { d = a - b; if (d < 0) d = -d; print (d < 0.001) ? "yes" : "no" }')
-            [[ "$MATCH_OK" != "yes" ]] && END_OK="no"
-        fi
-
-        if [[ "$START_OK" == "yes" && "$END_OK" == "yes" ]]; then
-            [[ "$N_SPLITS_BEFORE_KEPT" -eq 1 ]] && \
-                echo "  > Verified: kept segment starts on a genuine keyframe at ${ACTUAL_FIRST_PTS}s (exact match)."
-            [[ -n "$END_KF" ]] && \
-                echo "  > Verified: kept segment ends exactly at ${END_KF}s (next segment confirmed at exact match)."
-            break
-        fi
-
-        if [[ "$ATTEMPT" -eq "$MAX_ATTEMPTS" ]]; then
-            [[ "$START_OK" == "no" ]] && echo "[ERROR] Kept segment starts at ${ACTUAL_FIRST_PTS}s, expected exactly ${START_KF}s (after ${MAX_ATTEMPTS} attempts)." >&2
-            [[ "$END_OK" == "no" ]] && echo "[ERROR] Discarded trailing segment starts at ${NEXT_FIRST_PTS}s, expected exactly ${END_KF}s (after ${MAX_ATTEMPTS} attempts)." >&2
-            echo "        Refusing to proceed -- the cut did not land where computed." >&2
+    # Cut with the segment muxer at packet numbers. -segment_frames splits at
+    # the first video keyframe at or after the given packet number, counting
+    # the video packets the muxer receives. NORM_INPUT is itself a stream
+    # copy, so its first video packet is a keyframe and this copy drops none:
+    # the muxer counts the same packets the keyframe scan listed, and a
+    # keyframe's own packet number splits exactly at that keyframe. Each
+    # landing is still verified against the scanned timestamps, and a miss
+    # aborts without replacing the source.
+    SPLIT_FRAMES=()
+    N_SPLITS_BEFORE_KEPT=0
+    if [[ "$START_KF_IDX" -gt 0 ]]; then
+        SPLIT_FRAMES+=( "$(nth_keyframe "$KEYFRAME_PACKETS" "$START_KF_IDX")" )
+        N_SPLITS_BEFORE_KEPT=1
+    fi
+    if [[ -n "$END_KF_IDX" ]]; then
+        # The stream copy runs from the start GOP up to END_KF, so END_KF must
+        # come after the start GOP. Splits must also be in increasing order.
+        if [[ "$END_KF_IDX" -le "$START_KF_IDX" ]]; then
+            echo "[ERROR] --end ${END_SECS}s falls in the GOP at ${END_KF}s, which does not come" \
+                 "after the start GOP at ${START_KF}s." >&2
+            echo "        The trim stream-copies whole GOPs from the start GOP up to the end's GOP," \
+                 "so there would be nothing to copy." >&2
             echo "        Original file is untouched." >&2
             exit 1
         fi
+        SPLIT_FRAMES+=( "$(nth_keyframe "$KEYFRAME_PACKETS" "$END_KF_IDX")" )
+    fi
 
-        # Compute the EXACT correction for the next attempt from the real
-        # observed landing, rather than guessing again.
-        if [[ "$START_OK" == "no" ]]; then
-            ACTUAL_START_IDX=$(find_keyframe_index "$KEYFRAMES" "$ACTUAL_FIRST_PTS")
-            if [[ -z "$ACTUAL_START_IDX" ]]; then
-                echo "[ERROR] Kept segment starts at ${ACTUAL_FIRST_PTS}s, which isn't a keyframe" \
-                     "this script scanned -- cannot compute a correction." >&2
-                echo "        Original file is untouched." >&2
-                exit 1
-            fi
-            DELTA=$((ACTUAL_START_IDX - START_KF_IDX))
-            OFFSET_START=$((OFFSET_START + DELTA))
-            echo "  (start landed ${DELTA} keyframe(s) off target -- retrying with corrected offset)" >&2
+    if [[ "${#SPLIT_FRAMES[@]}" -eq 0 ]]; then
+        # Requested bounds don't actually require dropping anything (e.g.
+        # --start before the first keyframe and --end past the last one).
+        echo "[ERROR] Requested --start/--end don't require trimming anything" \
+             "(both resolve to the file's existing bounds)." >&2
+        exit 1
+    fi
+
+    SPLIT_ARG=$(IFS=,; echo "${SPLIT_FRAMES[*]}")
+    echo "Cutting via segment muxer (single sequential pass, no seeking)..."
+    stdbuf -eL ffmpeg -hide_banner -loglevel warning -stats -y \
+        -i "$NORM_INPUT" -c copy -copyts \
+        -f segment -segment_format vob -segment_format_options packetsize=512 -segment_frames "$SPLIT_ARG" -reset_timestamps 0 \
+        "${WORKDIR}/seg_%04d.${ext}" 2>&1 | gawk '
+        BEGIN { RS = "\r" }
+        {
+            n = split($0, sublines, "\n")
+            for (i = 1; i <= n; i++) {
+                line = sublines[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+                if (line == "") continue
+                if (line ~ /^frame=/) { printf "\r  %s", line; fflush() }
+                else                  { printf "\n  %s\n", line; fflush() }
+            }
+        }'
+    echo ""
+
+    mapfile -t SEGMENTS < <(ls "${WORKDIR}"/seg_*."${ext}" 2>/dev/null | sort)
+    if [[ "${#SEGMENTS[@]}" -eq 0 ]]; then
+        echo "[ERROR] Segment cut produced no output files." >&2
+        exit 1
+    fi
+
+    # Kept segment is at N_SPLITS_BEFORE_KEPT (0 if no --start split, else 1).
+    KEPT_IDX="$N_SPLITS_BEFORE_KEPT"
+    if [[ "$KEPT_IDX" -ge "${#SEGMENTS[@]}" ]]; then
+        echo "[ERROR] Expected a kept segment at index ${KEPT_IDX} but only" \
+             "${#SEGMENTS[@]} segment(s) were produced." >&2
+        exit 1
+    fi
+    KEPT_SEGMENT="${SEGMENTS[$KEPT_IDX]}"
+
+    # Verify the kept segment's first packet is a genuine keyframe at
+    # exactly the expected pts before trusting the cut.
+    # -read_intervals "%+#1" (not piping through "head -1") avoids a
+    # SIGPIPE-under-pipefail abort. tr ',' ' ' (not tr -d) turns the
+    # pts_time,flags separator into whitespace without merging fields.
+    ACTUAL_FIRST=$(ffprobe -v error -select_streams v:0 -read_intervals "%+#1" \
+        -show_entries packet=pts_time,flags -of csv=p=0 "$KEPT_SEGMENT" \
+        | tr ',' ' ')
+    ACTUAL_FIRST_PTS=$(awk '{print $1}' <<< "$ACTUAL_FIRST")
+    ACTUAL_FIRST_FLAGS=$(awk '{print $2}' <<< "$ACTUAL_FIRST")
+
+    START_OK="yes"
+    if [[ "$N_SPLITS_BEFORE_KEPT" -eq 1 ]]; then
+        if [[ "$ACTUAL_FIRST_FLAGS" != *K* ]]; then
+            echo "[ERROR] Kept segment does not start on a keyframe (flags: ${ACTUAL_FIRST_FLAGS})." >&2
+            echo "        Refusing to proceed -- this would produce a corrupted trim." >&2
+            echo "        Original file is untouched." >&2
+            exit 1
         fi
-        if [[ "$END_OK" == "no" ]]; then
-            ACTUAL_END_IDX=$(find_keyframe_index "$KEYFRAMES" "$NEXT_FIRST_PTS")
-            if [[ -z "$ACTUAL_END_IDX" ]]; then
-                echo "[ERROR] Discarded trailing segment starts at ${NEXT_FIRST_PTS}s, which isn't a" \
-                     "keyframe this script scanned -- cannot compute a correction." >&2
-                echo "        Original file is untouched." >&2
-                exit 1
-            fi
-            DELTA=$((ACTUAL_END_IDX - END_KF_IDX))
-            OFFSET_END=$((OFFSET_END + DELTA))
-            echo "  (end landed ${DELTA} keyframe(s) off target -- retrying with corrected offset)" >&2
+        MATCH_OK=$(awk -v a="$ACTUAL_FIRST_PTS" -v b="$START_KF" \
+            'BEGIN { d = a - b; if (d < 0) d = -d; print (d < 0.001) ? "yes" : "no" }')
+        [[ "$MATCH_OK" != "yes" ]] && START_OK="no"
+    fi
+
+    # Confirm the NEXT segment starts exactly at END_KF -- equivalent to
+    # confirming the kept segment ends exactly there.
+    END_OK="yes"
+    if [[ -n "$END_KF" ]]; then
+        NEXT_IDX=$((KEPT_IDX + 1))
+        if [[ "$NEXT_IDX" -ge "${#SEGMENTS[@]}" ]]; then
+            echo "[ERROR] Expected a discarded trailing segment at index ${NEXT_IDX}" \
+                 "but only ${#SEGMENTS[@]} segment(s) were produced." >&2
+            exit 1
         fi
-    done
+        NEXT_FIRST=$(ffprobe -v error -select_streams v:0 -read_intervals "%+#1" \
+            -show_entries packet=pts_time,flags -of csv=p=0 "${SEGMENTS[$NEXT_IDX]}" \
+            | tr ',' ' ')
+        NEXT_FIRST_PTS=$(awk '{print $1}' <<< "$NEXT_FIRST")
+        MATCH_OK=$(awk -v a="$NEXT_FIRST_PTS" -v b="$END_KF" \
+            'BEGIN { d = a - b; if (d < 0) d = -d; print (d < 0.001) ? "yes" : "no" }')
+        [[ "$MATCH_OK" != "yes" ]] && END_OK="no"
+    fi
+
+    if [[ "$START_OK" == "no" || "$END_OK" == "no" ]]; then
+        [[ "$START_OK" == "no" ]] && echo "[ERROR] Kept segment starts at ${ACTUAL_FIRST_PTS}s, expected exactly ${START_KF}s." >&2
+        [[ "$END_OK" == "no" ]] && echo "[ERROR] Discarded trailing segment starts at ${NEXT_FIRST_PTS}s, expected exactly ${END_KF}s." >&2
+        echo "        Refusing to proceed -- the cut did not land where computed." >&2
+        echo "        Original file is untouched." >&2
+        exit 1
+    fi
+    [[ "$N_SPLITS_BEFORE_KEPT" -eq 1 ]] && \
+        echo "  > Verified: kept segment starts on a genuine keyframe at ${ACTUAL_FIRST_PTS}s (exact match)."
+    [[ -n "$END_KF" ]] && \
+        echo "  > Verified: kept segment ends exactly at ${END_KF}s (next segment confirmed at exact match)."
 
     python3 "$AUDIO_TIMING" check "$KEPT_SEGMENT"
 
     # ------------------------------------------------------------------------------
     # --end: re-encode the short tail-out span and splice it onto the
     # kept segment, which currently ends exactly at END_KF (the verified
-    # split point from the retry loop above).
+    # split point above).
     # ------------------------------------------------------------------------------
     NEED_SPLICE=false
     [[ "$EXACT_END" == true ]] && NEED_SPLICE=true
@@ -909,21 +872,21 @@ find_keyframe_index() {
         # source spliced against a mismatched field order or frame rate
         # would show a visible flip or judder right at the join.
         V_WIDTH=$(ffprobe -v error -select_streams v:0 -show_entries stream=width \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         V_HEIGHT=$(ffprobe -v error -select_streams v:0 -show_entries stream=height \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         V_FRAMERATE=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         V_FIELD_ORDER=$(ffprobe -v error -select_streams v:0 -show_entries stream=field_order \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         A_CODEC=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         A_RATE=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         A_CHANNELS=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         A_BITRATE=$(ffprobe -v error -select_streams a:0 -show_entries stream=bit_rate \
-            -of csv=p=0 "$NORM_INPUT" | tr -d \,)
+            -of default=nw=1:nk=1 "$NORM_INPUT")
         [[ -z "$A_BITRATE" || "$A_BITRATE" == "N/A" ]] && A_BITRATE="192k"
 
         # Map field_order to the interlace flags ffmpeg's mpeg2video

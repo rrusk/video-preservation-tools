@@ -654,8 +654,21 @@ while IFS=$'\t' read -r start_us duration_us title; do
 done < "$chapter_table"
 
 total_duration=$(awk -v us="$cumulative_us" 'BEGIN {printf "%.3f", us/1000000}')
-force_keyframes=$(awk -F '\t' 'NR>1 {printf "%s%.6f", sep, $1/1000000; sep=","}' "$chapter_table")
+# ffmpeg forces the first picture whose time is at or after each time given,
+# compared exactly. Each clip's start is given half an output picture early,
+# so the picture forced is the one nearest the start. A clip's container
+# duration need not end on a picture, so a start given as is could force the
+# picture after the nearest one.
+half_picture=$(awk -v rate="$output_rate" 'BEGIN {split(rate, r, "/"); printf "%.9f", r[2] / r[1] / 2}')
+force_keyframes=$(awk -F '\t' -v half="$half_picture" \
+    'NR>1 {printf "%s%.6f", sep, $1/1000000 - half; sep=","}' "$chapter_table")
+# setparams labels the pictures BT.709 without changing them, and libx264
+# writes the labels it finds on the pictures. ffmpeg's output -colorspace
+# would convert the picture to that matrix instead, which for an unlabelled
+# source means from BT.601, and its -color_primaries and -color_trc are not
+# written by libx264.
 video_filter="setpts=PTS-STARTPTS,bwdif=mode=${deint_mode}:parity=tff:deint=all,scale=1920:1080:flags=lanczos,setsar=1,format=yuv420p"
+video_filter+=",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 filter_complex=""
 concat_inputs=""
 for ((input_index=0; input_index < ${#source_files[@]}; input_index++)); do
@@ -722,9 +735,13 @@ ffmpeg_command+=(
     -map '[vout]' -map '[aout]'
     -map_metadata "$metadata_input_index" -map_chapters "$metadata_input_index"
     -c:v libx264 -threads "$threads" -crf "$crf" -preset "$preset" -profile:v high -level:v 4.2
-    -colorspace bt709 -color_primaries bt709 -color_trc bt709
     -c:a aac -b:a "$audio_bitrate" -ac "$output_channels"
     -movflags +faststart
+    # Where a clip's timestamps leave a gap before the next, constant frame
+    # rate repeats the last picture to fill it. Without this, FFmpeg gives that
+    # picture the longer duration instead, and the MP4 is no longer constant
+    # rate. The frame-count check below allows the repeats as boundary padding.
+    -fps_mode cfr
 )
 [[ -z $force_keyframes ]] || ffmpeg_command+=( -force_key_frames "$force_keyframes" )
 ffmpeg_command+=( "$temp_output" )
@@ -737,9 +754,12 @@ encode_complete=true
 actual_chapters=$(ffprobe -v error -show_entries chapter=id -of csv=p=0 "$temp_output" | wc -l)
 actual_video=$(ffprobe -v error -select_streams v:0 \
     -show_entries stream=codec_name,width,height,sample_aspect_ratio,pix_fmt,avg_frame_rate \
-    -of csv=p=0 "$temp_output")
-actual_audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,channels -of csv=p=0 "$temp_output")
-actual_frames=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$temp_output")
+    -of default=nw=1:nk=1 "$temp_output" | paste -sd, -)
+actual_audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,channels -of default=nw=1:nk=1 "$temp_output" | paste -sd, -)
+actual_colour=$(ffprobe -v error -select_streams v:0 \
+    -show_entries stream=color_space,color_transfer,color_primaries \
+    -of default=nw=1:nk=1 "$temp_output" | paste -sd, -)
+actual_frames=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$temp_output")
 if (( deint_mode == 1 )); then
     source_derived_frames=$source_packets
 else
@@ -765,8 +785,27 @@ padding_ceiling=$((source_derived_frames + chapter_count * 2))
 (( timeline_ceiling < padding_ceiling )) && padding_ceiling=$timeline_ceiling
 [[ $actual_chapters -eq $chapter_count ]] || die "chapter verification failed: expected $chapter_count, found $actual_chapters"
 [[ $actual_video == h264,1920,1080,1:1,yuv420p,"$output_rate" ]] || die "video verification failed: $actual_video"
+[[ $actual_colour == bt709,bt709,bt709 ]] || \
+    die "colour verification failed: expected bt709 for matrix, transfer and primaries, found ${actual_colour:-none}"
 [[ $actual_audio == aac,"$output_channels" ]] || die "audio verification failed: $actual_audio"
 [[ $actual_frames =~ ^[0-9]+$ ]] || die "could not count output frames"
+# Each clip after the first starts on a keyframe: the picture nearest its
+# chapter start, so within half an output picture of it, with 2 ms more
+# for timestamp rounding.
+if [[ -n "$force_keyframes" ]]; then
+    keyframe_tolerance=$(awk -v half="$half_picture" 'BEGIN {printf "%.6f", half + 0.002}')
+    missing_keyframes=$(awk -F '[,\t]' -v tolerance="$keyframe_tolerance" '
+        FILENAME == ARGV[1] { if ($2 ~ /K/ && $1 ~ /^[0-9]+([.][0-9]+)?$/) key[++n] = $1; next }
+        FNR > 1 {
+            start = $1 / 1000000; found = 0
+            for (i = 1; i <= n && !found; i++) { d = key[i] - start; if (d < 0) d = -d; found = (d <= tolerance) }
+            if (!found) printf " %.6fs", start
+        }' <(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags \
+            -of csv=p=0 "$temp_output") "$chapter_table")
+    [[ -z "$missing_keyframes" ]] || \
+        die "keyframe verification failed: no keyframe within ${keyframe_tolerance}s of the clip start(s) at${missing_keyframes}"
+    printf 'Clip keyframes OK: %d clip start(s), each within %ss.\n' "$((chapter_count - 1))" "$keyframe_tolerance"
+fi
 needs_decode_check=false
 decode_check_reason=""
 if (( actual_frames < source_derived_frames || actual_frames > padding_ceiling )); then

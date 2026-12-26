@@ -190,7 +190,7 @@ else                               echo "  [MISS] ffmpeg          -- sudo apt in
 if [[ $HAVE_FFPROBE -eq 1 ]]; then echo "  [OK]   ffprobe         -- chapter inspection (either direction)"
 else                                echo "  [MISS] ffprobe         -- sudo apt install ffmpeg"; fi
 if [[ $HAVE_MP4BOX -eq 1 ]]; then echo "  [OK]   MP4Box          -- MP4 chapter muxing (gpac)"
-else                               echo "  [MISS] MP4Box          -- sudo apt install gpac"; fi
+else                               echo "  [MISS] MP4Box          -- install_gpac.sh, at the top of this repository"; fi
 if [[ $HAVE_MKVMERGE -eq 1 ]]; then echo "  [OK]   mkvmerge        -- MP4->MKV remux + chapters; MKV display size (mkvtoolnix)"
 else                                 echo "  [MISS] mkvmerge        -- sudo apt install mkvtoolnix"; fi
 if [[ $HAVE_MKVEXTRACT -eq 1 ]]; then echo "  [OK]   mkvextract      -- MKV chapter name check (mkvtoolnix)"
@@ -202,22 +202,28 @@ else                                echo "  [----] xxhsum          -- optional: 
 echo ""
 
 MISSING=()
+NEED_MP4BOX=0
 [[ $HAVE_PYTHON3 -eq 0 ]] && MISSING+=(python3)
 if [[ "$DIRECTION" == "mkv2mp4" ]]; then
     [[ $HAVE_FFMPEG    -eq 0 ]] && MISSING+=(ffmpeg)
     [[ $HAVE_FFPROBE   -eq 0 ]] && MISSING+=(ffmpeg)
-    [[ $HAVE_MP4BOX    -eq 0 ]] && MISSING+=(gpac)
+    [[ $HAVE_MP4BOX    -eq 0 ]] && NEED_MP4BOX=1
     [[ $HAVE_MKVEXTRACT -eq 0 ]] && MISSING+=(mkvtoolnix)
     [[ $HAVE_MKVMERGE  -eq 0 ]] && MISSING+=(mkvtoolnix)
 else
     [[ $HAVE_MKVMERGE  -eq 0 ]] && MISSING+=(mkvtoolnix)
     [[ $HAVE_FFPROBE   -eq 0 ]] && MISSING+=(ffmpeg)
 fi
-if [[ ${#MISSING[@]} -gt 0 ]]; then
-    # Deduplicate (e.g. ffmpeg may be required for two different reasons).
-    mapfile -t MISSING < <(printf '%s\n' "${MISSING[@]}" | sort -u)
-    echo "[ERROR] Required packages missing: ${MISSING[*]}"
-    echo "        sudo apt install ${MISSING[*]}"
+if [[ ${#MISSING[@]} -gt 0 || $NEED_MP4BOX -eq 1 ]]; then
+    if [[ ${#MISSING[@]} -gt 0 ]]; then
+        # Deduplicate (e.g. ffmpeg may be required for two different reasons).
+        mapfile -t MISSING < <(printf '%s\n' "${MISSING[@]}" | sort -u)
+        echo "[ERROR] Required packages missing: ${MISSING[*]}"
+        echo "        sudo apt install ${MISSING[*]}"
+    fi
+    if [[ $NEED_MP4BOX -eq 1 ]]; then
+        echo "[ERROR] MP4Box is missing: install it with install_gpac.sh, at the top of this repository."
+    fi
     exit 1
 fi
 FIX_SAR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/video_processing/fix_sar.py"

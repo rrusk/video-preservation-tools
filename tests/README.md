@@ -2,19 +2,32 @@
 
 ## Development setup
 
-The checks run on Ubuntu 22.04 with Python 3.10 and Node.js 20.20.0, as they do
-on GitHub. From the repository root, install the system packages listed in
-[ci-apt-packages.txt](ci-apt-packages.txt) and the pinned
-[Python requirements](../requirements-dev.txt) in a virtual environment:
+The checks are made for Ubuntu 26.04, with its own Python and packages; on
+GitHub they run there too, with Node.js 20.20.0. From the repository root,
+install the system packages listed in [ci-apt-packages.txt](ci-apt-packages.txt),
+build MP4Box with [install_gpac.sh](../install_gpac.sh), since Ubuntu 26.04 has
+no gpac package, then make the test environment, `.venv`, with
+[setup_env.sh](setup_env.sh):
 
 ```bash
 sudo apt-get update
 xargs sudo apt-get install -y --no-install-recommends < tests/ci-apt-packages.txt
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-python -m playwright install --with-deps chromium
+./install_gpac.sh
+tests/setup_env.sh
 ```
+
+`.venv` sees `python3`'s own packages, so the tests use the numpy, OpenCV and
+Pillow the tools use: Ubuntu's, as in the [main README](../README.md)'s
+install command. `setup_env.sh` stops before changing anything when they are
+missing. With another environment active, it uses the Python that environment
+was made from. Into `.venv` it installs only the
+[test tools](../requirements-dev.txt), which pin no versions, and it downloads
+the Chromium the browser tests use. It then lists the versions and checks that
+Chromium starts. Run it again to update pip and the test tools to their latest
+versions; after a Python upgrade it offers to make `.venv` again. If Chromium
+does not start on a machine without a desktop, its system libraries are
+missing, and `sudo .venv/bin/python -m playwright install-deps chromium`
+installs them on the Ubuntu releases Playwright supports.
 
 Install Node.js 20.20.0 separately and put `node` on `PATH` for the JavaScript
 tests. The shared [.flake8](../.flake8) configuration checks Python syntax,
@@ -23,10 +36,11 @@ style rules.
 
 ## Running the checks
 
-With the virtual environment active, from the repository root:
+From the repository root. The runners use `.venv` by themselves, through
+[python_env.sh](lib/python_env.sh), so nothing has to be activated:
 
 ```console
-python -m flake8 .                    # Python error checks, also run by CI
+.venv/bin/python -m flake8 .          # Python error checks, also run by CI
 ./tests/fixtures/generate_fixtures.sh # media used by Python and functional tests
 ./tests/run_unit_tests.sh             # shell unit tests
 ./tests/run_python_tests.sh           # Python tests
@@ -86,9 +100,11 @@ is manual. The test options above are also accepted by these local wrappers.
 ## GitHub checks
 
 [checks.yml](../.github/workflows/checks.yml) runs on pushes, pull requests and
-manual dispatches, as four jobs side by side. Every job uses Ubuntu 22.04 and
-Python 3.10, installs the shared [system package list](ci-apt-packages.txt) and
-[Python requirements](../requirements-dev.txt), and disables Python user-site
+manual dispatches, as four jobs side by side. Every job uses Ubuntu 26.04 with
+its own Python, installs the shared [system package list](ci-apt-packages.txt),
+builds MP4Box with [install_gpac.sh](../install_gpac.sh), and makes `.venv` with
+[setup_env.sh](setup_env.sh), as on a development machine: the tests use
+Ubuntu's numpy, OpenCV and Pillow. Every job also disables Python user-site
 packages and automatic pytest plugin loading.
 
 | Job | Runs |

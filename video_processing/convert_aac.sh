@@ -75,7 +75,7 @@ if ! ffprobe -v error -show_entries format=format_name -of csv=p=0 "$INPUT" \
 fi
 
 if ! ffprobe -v error -select_streams a:0 -show_entries stream=codec_type \
-        -of csv=p=0 "$INPUT" 2>/dev/null | grep -q audio; then
+        -of default=nw=1:nk=1 "$INPUT" 2>/dev/null | grep -q audio; then
     echo "[ERROR] No audio stream in: $INPUT" >&2
     echo "        There is nothing to convert; the file is already video-only." >&2
     exit 1

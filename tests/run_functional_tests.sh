@@ -97,6 +97,10 @@ fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 FIXTURES="$ROOT/tests/fixtures/generated"
 cd "$ROOT" || exit 1
+# The test environment from tests/setup_env.sh, when there is one.
+# shellcheck source=tests/lib/python_env.sh
+source "$ROOT/tests/lib/python_env.sh"
+use_repo_venv "$ROOT"
 
 PASS=0; FAIL=0; SKIP=0; RUN=0; UNCHANGED=0
 declare -a FAILURES=()
@@ -206,20 +210,23 @@ duration() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/
 dvframe() { dd if="$1" bs=120000 skip="$2" count=1 status=none | sha256sum | cut -d' ' -f1; }
 
 sar() { ffprobe -v error -select_streams v:0 -show_entries stream=sample_aspect_ratio \
-    -of csv=p=0 "$1" 2>/dev/null; }
+    -of default=nw=1:nk=1 "$1" 2>/dev/null; }
 dar() { ffprobe -v error -select_streams v:0 -show_entries stream=display_aspect_ratio \
-    -of csv=p=0 "$1" 2>/dev/null; }
+    -of default=nw=1:nk=1 "$1" 2>/dev/null; }
 
 # Hash of the video packets alone. Container metadata edits must not change
 # this; a remux that re-encoded or reordered packets would.
+# A stream copy of raw DV into AVI gives the frame rate (-r 30000/1001, or 25
+# for PAL). FFmpeg reads raw DV with a 1/60000 time base, and without -r the
+# AVI muxer writes it at 1/600, with 19 empty index entries between frames.
 vhash() { ffmpeg -v error -i "$1" -map 0:v -c copy -f md5 - 2>/dev/null; }
 
 frames() { ffprobe -v error -count_frames -select_streams v:0 \
-    -show_entries stream=nb_read_frames -of csv=p=0 "$1" 2>/dev/null; }
+    -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$1" 2>/dev/null; }
 vcodec() { ffprobe -v error -select_streams v:0 \
-    -show_entries stream=codec_name -of csv=p=0 "$1" 2>/dev/null; }
+    -show_entries stream=codec_name -of default=nw=1:nk=1 "$1" 2>/dev/null; }
 astream() { ffprobe -v error -select_streams a:0 \
-    -show_entries stream=codec_name,channels -of csv=p=0 "$1" 2>/dev/null; }
+    -show_entries stream=codec_name,channels -of default=nw=1:nk=1 "$1" 2>/dev/null | paste -sd, -; }
 
 # A missing external tool is an environment fact, not a defect in the script
 # under test, so it skips. Each test declares what it needs; nothing runs until
@@ -1046,7 +1053,7 @@ t_dvd_tools_audio_origin() {
         -itsoffset 0.3 -f lavfi -i 'testsrc2=size=320x240:rate=30000/1001:duration=2.7' \
         -map 1:v -map 0:a -vsync 0 -vf 'setfield=tff' -flags +ildct+ilme -c:v mpeg2video -b:v 2M -g 15 \
         -c:a ac3 -b:a 192k -f vob "$d/lead.mpg" || { echo "could not build the fixture"; return 1; }
-    [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=field_order -of csv=p=0 "$d/lead.mpg") == tt ]] \
+    [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=field_order -of default=nw=1:nk=1 "$d/lead.mpg") == tt ]] \
         || { echo "fixture is not flagged interlaced"; return 1; }
     opening_level() {   # mean level of the first 60 ms of audio, in dB
         ffmpeg -i "$1" -t 0.06 -map 0:a -af volumedetect -f null - 2>&1 | sed -n 's/.*mean_volume: \(-\?[0-9.]*\) dB/\1/p'
@@ -1206,7 +1213,7 @@ t_extract_boundary_frames() {
         || { echo "expected 5 extracted frames"; return 1; }
     local first; first=$(ls "$frames"/frame_*.png | head -n 1)
     [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-            -of csv=p=0 "$first") == '720,480' ]] \
+            -of default=nw=1:nk=1 "$first" | paste -sd, -) == '720,480' ]] \
         || { echo "an extracted frame is not a full NTSC DV frame"; return 1; }
 
     # The requested centre lands on a real frame, and the rows step by exactly
@@ -1243,7 +1250,7 @@ t_compare_dv_identical() {
 
     # Wrapping raw DV in AVI changes the file/container bytes but must leave the
     # extracted DV payload identical. This is the tool's central distinction.
-    ffmpeg -v error -y -i "$d/ntsc.dv" -map 0 -c copy "$d/wrapped.avi" \
+    ffmpeg -v error -y -i "$d/ntsc.dv" -map 0 -r 30000/1001 -c copy "$d/wrapped.avi" \
         || { echo "could not build AVI-wrapped DV"; return 1; }
     out=$(timeout 120 "$ROOT/compare/compare_dv_data.sh" "$d/ntsc.dv" "$d/wrapped.avi" 2>&1) \
         || { echo "raw-DV versus AVI comparison failed"; return 1; }
@@ -1288,7 +1295,7 @@ t_audit_dv_audio_drift() {
 t_verify_dv_against_avi() {
     local d; d=$(workdir verify_dv_avi ntsc.dv progressive.mkv)
     local tool="$ROOT/dv/verify_dv_against_avi.py" failures=() out rc
-    ffmpeg -v error -y -i "$d/ntsc.dv" -map 0:v:0 -c copy "$d/src.avi" \
+    ffmpeg -v error -y -i "$d/ntsc.dv" -map 0:v:0 -r 30000/1001 -c copy "$d/src.avi" \
         || { echo "could not build the DV AVI fixture"; return 1; }
     local n=$(( $(stat -c%s "$d/ntsc.dv") / 120000 ))
     (( n >= 20 )) || { echo "fixture too short: $n frames"; return 1; }
@@ -1322,7 +1329,7 @@ t_verify_dv_against_avi() {
     ffmpeg -v error -y -f lavfi -i "color=c=gray:s=720x480:r=30000/1001" -f lavfi -i "anullsrc=r=48000:cl=stereo" \
         -t 0.3337 -c:v dvvideo -pix_fmt yuv411p -c:a pcm_s16le -f dv "$d/flat.dv" \
         && cat "$d/ntsc.dv" "$d/flat.dv" >"$d/long.dv" \
-        && ffmpeg -v error -y -f dv -i "$d/long.dv" -map 0:v:0 -c copy "$d/long.avi" \
+        && ffmpeg -v error -y -f dv -i "$d/long.dv" -map 0:v:0 -r 30000/1001 -c copy "$d/long.avi" \
         || failures+=("could not build the flat-tail fixture")
     local m=$(( $(stat -c%s "$d/flat.dv") / 120000 ))
     expect "a flat silent tail" 0 "tail $n-$(( n + m - 1 )) \($m frames: $m flat, $m silent; all flat and silent\)" -- \
@@ -1374,7 +1381,7 @@ t_verify_dv_against_avi() {
     expect "a raw DV as the source" 0 "PASS  AVI: all $cut frames are in the DVs" -- "$d/part1.dv" "$d/part1.dv"
     ffmpeg -v error -y -i "$d/ntsc.dv" -map 0:v:0 -c copy "$d/src.mkv" \
         || failures+=("could not build the DV-in-MKV fixture")
-    if [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$d/src.mkv") == N/A ]]; then
+    if [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of default=nw=1:nk=1 "$d/src.mkv") == N/A ]]; then
         expect "a source with no frame count" 1 "FAIL  AVI: its frame count is not recorded" -- "$d/src.mkv" "$d/ntsc.dv"
     else
         failures+=("the MKV fixture records a frame count, so the fail-closed case is not exercised")
@@ -1501,8 +1508,9 @@ t_compare_dv_frame_bytes_length() {
 # compare_reencode.sh judges whether two encodes of one source differ only
 # around a repair. Two x264 encodes of the interlaced fixture, identical except
 # that one paints the top of output frame 45, must differ from x264's lookahead
-# before that frame to the end of its GOP and nowhere else; a window that
-# excludes part of that range must fail; declining a prompt exits 3.
+# before that frame to the end of the GOP after its own, all but the IDR
+# between them, and nowhere else; a window that excludes part of that range
+# must fail; declining a prompt exits 3.
 t_compare_reencode_window() {
     local d; d=$(workdir reencode interlaced_long.mpg)
     local common=(-c:v libx264 -preset veryfast -crf 23 -threads 4 -g 30 -c:a aac -b:a 96k)
@@ -1517,27 +1525,50 @@ t_compare_reencode_window() {
     (( rc == 0 )) || { echo "expected PASS (exit 0), got $rc: $out"; return 1; }
     grep -q '^x264 SEI:  identical' <<<"$out" || { echo "identical SEI not recognised: $out"; return 1; }
     grep -q '^Audio:     1 stream(s), every compressed payload identical' <<<"$out" || { echo "identical audio not recognised"; return 1; }
-    grep -q '^Ranges:    39-59 (00:00:00.651 to 00:00:00.984)$' <<<"$out" || { echo "differing range is not 39-59 with its times: $out"; return 1; }
+    grep -q '^Ranges:    35-59 (00:00:00.584 to 00:00:00.984), 61-89 (00:00:01.018 to 00:00:01.485)$' <<<"$out" \
+        || { echo "differing ranges are not 35-59 and 61-89 with their times: $out"; return 1; }
     grep -q '^Window:    all differing frames lie within 5..105 (00:00:00.083 to 00:00:01.752)$' <<<"$out" || { echo "window verdict wrong: $out"; return 1; }
     # Which of several near-tied frames measures lowest depends on the machine's
-    # encode, so the line is checked for its form: the lowest frame lies in the
-    # differing range and is shown with that frame's viewing time.
+    # encode, so the line is checked for its form: the lowest frame lies in a
+    # differing range and is shown with that frame's viewing time. Frames 35-38
+    # differ only in the painted rows the PSNR crop leaves out.
     python3 - "$out" <<'PY' || return 1
 import re, sys
-m = re.search(r"^Inside:    21 differing frame\(s\) between 00:00:00\.651 and 00:00:00\.984; "
+m = re.search(r"^Inside:    50 differing frame\(s\) between 00:00:00\.651 and 00:00:01\.485; "
               r"lowest [0-9.]+ dB at 00:00:(\d\d\.\d{3}) \(frame (\d+)\)", sys.argv[1], re.M)
 if not m:
     raise SystemExit("PSNR line lacks viewing times: " + sys.argv[1])
 secs, frame = float(m.group(1)), int(m.group(2))
-if not 39 <= frame <= 59 or abs(secs - frame * 1001 / 60000) > 0.0005:
+if not (39 <= frame <= 59 or 61 <= frame <= 89) or abs(secs - frame * 1001 / 60000) > 0.0005:
     raise SystemExit(f"lowest PSNR frame {frame} is shown at {secs}s: " + sys.argv[1])
 PY
-    grep -q '^Measured:  101 frames; 80 identical; 21 differ$' <<<"$out" || { echo "PSNR pass did not cover the window: $out"; return 1; }
+    grep -q '^Measured:  101 frames; 51 identical; 50 differ$' <<<"$out" || { echo "PSNR pass did not cover the window: $out"; return 1; }
     [[ -s $d/pass/summary.txt && -s $d/pass/frames.tsv && -s $d/pass/psnr.log ]] || { echo "reports missing"; return 1; }
     out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.7508 --window 2:2 \
         --work-dir "$d/fail" "$d/old.mp4" "$d/new.mp4" 2>&1); rc=$?
     (( rc == 1 )) || { echo "expected FAIL (exit 1) for a too-small window, got $rc"; return 1; }
     grep -q 'OUTSIDE 43..47' <<<"$out" || { echo "frames outside the window not reported: $out"; return 1; }
+    # The default window must reach the second IDR after a repair. In a
+    # 600-frame encode with x264's own 250-frame GOPs, a repair at frame 50
+    # changes frames to the end of the GOP after its own, more than 400 frames
+    # after the repair.
+    local gop_default=(-c:v libx264 -preset veryfast -crf 23 -threads 4 -c:a aac -b:a 96k)
+    ffmpeg -v error -y -stream_loop 1 -i "$d/interlaced_long.mpg" -vf "bwdif=mode=1,format=yuv420p" \
+        "${gop_default[@]}" "$d/long_old.mp4" \
+        && ffmpeg -v error -y -stream_loop 1 -i "$d/interlaced_long.mpg" \
+            -vf "bwdif=mode=1,drawbox=y=0:h=100:color=red:t=fill:enable='eq(n\\,50)',format=yuv420p" \
+            "${gop_default[@]}" "$d/long_new.mp4" \
+        || { echo "could not make the 600-frame encodes"; return 1; }
+    out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.8342 \
+        --work-dir "$d/default_window" "$d/long_old.mp4" "$d/long_new.mp4" 2>&1); rc=$?
+    (( rc == 0 )) || { echo "the default window failed a repair reaching its second IDR (exit $rc): $out"; return 1; }
+    python3 - "$out" <<'PY' || return 1
+import re, sys
+m = re.search(r"^Ranges:    (.*)$", sys.argv[1], re.M)
+ends = [int(e) for e in re.findall(r"\d+-(\d+)", m.group(1))] if m else []
+if not ends or max(ends) <= 450:
+    raise SystemExit("the differences do not reach more than 400 frames past the repair at 50: " + sys.argv[1])
+PY
     out=$(printf 'n\n' | timeout 120 script -qec \
         "$ROOT/compare/compare_reencode.sh --work-dir $d/stop $d/old.mp4 $d/new.mp4" /dev/null 2>&1); rc=$?
     (( rc == 3 )) || { echo "declining the prompt should exit 3, got $rc: $out"; return 1; }
@@ -1566,8 +1597,8 @@ PY
     out=$(timeout 300 "$ROOT/compare/compare_reencode.sh" --yes --repair-time 0.7508 --window 40:60 \
         --work-dir "$d/mismatch_full" "$d/old.mp4" "$d/new_faster.mp4" 2>&1); rc=$?
     (( rc == 1 )) || { echo "mismatch with --yes should exit 1, got $rc: $out"; return 1; }
-    grep -q '^=== Step 4: PSNR over frames 0..300' <<<"$out" || { echo "full-file PSNR not run on mismatch: $out"; return 1; }
-    grep -q '^Outside:   200 differing' <<<"$out" || { echo "outside-window statistics missing: $out"; return 1; }
+    grep -q '^=== Step 4: PSNR over frames 0..299 ' <<<"$out" || { echo "full-file PSNR not run on mismatch: $out"; return 1; }
+    grep -q '^Outside:   199 differing' <<<"$out" || { echo "outside-window statistics missing: $out"; return 1; }
     grep -q '^Result:    FAIL -- encoder settings differ' <<<"$out" || { echo "mismatch result wording wrong"; return 1; }
     # Audio must match in count, payload and placement, not just stream 0's
     # bytes: a second track dropped or re-encoded, and audio shifted 226 ms by
@@ -1651,9 +1682,9 @@ t_enhance_video_audio_origin() {
         -map 1:v -map 0:a -vsync 0 -c:v mpeg2video -b:v 2M -g 15 -c:a ac3 -b:a 192k \
         -f vob "$d/lead.mpg" || { echo "could not build the leading-audio fixture"; return 1; }
     local audio_start video_origin
-    audio_start=$(ffprobe -v error -select_streams a:0 -show_entries stream=start_time -of csv=p=0 "$d/lead.mpg")
+    audio_start=$(ffprobe -v error -select_streams a:0 -show_entries stream=start_time -of default=nw=1:nk=1 "$d/lead.mpg")
     video_origin=$(ffprobe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp_time \
-        -of csv=p=0 -read_intervals '%+#30' "$d/lead.mpg" | grep -m1 -E '^[0-9]')
+        -of default=nw=1:nk=1 -read_intervals '%+#30' "$d/lead.mpg" | grep -m1 -E '^[0-9]')
     awk -v a="$audio_start" -v v="$video_origin" 'BEGIN { exit !(v - a > 0.29 && v - a < 0.32) }' \
         || { echo "fixture lead is not ~0.3 s: audio $audio_start video $video_origin"; return 1; }
     local out rc output
@@ -1678,7 +1709,7 @@ t_enhance_video_audio_origin() {
     [[ -n $level ]] || { echo "could not measure the output's opening level"; return 1; }
     awk -v l="$level" 'BEGIN { exit !(l > -20) }' \
         || { echo "output opens with ${level} dB: the tone at the first frame is missing, audio is late"; return 1; }
-    [[ $(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$output") == 81 ]] \
+    [[ $(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$output") == 81 ]] \
         || { echo "video frame count changed"; return 1; }
 
     # Chapter marks are player time from the container start. On this source
@@ -1755,6 +1786,96 @@ t_enhance_video_audio_origin() {
     level=$(ffmpeg -ss 0.30 -i "$output" -t 0.06 -map 0:a -af volumedetect -f null - 2>&1 | sed -n 's/.*mean_volume: \(-\?[0-9.]*\) dB/\1/p')
     awk -v l="$level" 'BEGIN { exit !(l > -30) }' \
         || { echo "tone missing at its source offset: ${level} dB"; return 1; }
+    return 0
+}
+
+# Every cleanup profile's filter chain, in both tools and at both rates, runs
+# on the installed FFmpeg. Only some profiles have an encode test of their own,
+# so a filter this FFmpeg lacks would otherwise go unnoticed in the others.
+t_profile_chains_run() {
+    local d; d=$(workdir profile_chains)
+    local tool line name chain count=0 failures=()
+    local pattern='^PROFILES_(30|60)FPS\["([a-z0-9_]+)"\]="(.*)"$'
+    for tool in video_processing/enhance_video.sh dvd_preservation/dvd_transcode.sh; do
+        while IFS= read -r line; do
+            [[ $line =~ $pattern ]] || continue
+            name="${tool##*/} ${BASH_REMATCH[2]} at ${BASH_REMATCH[1]} fps"
+            chain=${BASH_REMATCH[3]}
+            [[ -n $chain ]] || continue
+            count=$((count + 1))
+            ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=64x48:rate=30' -frames:v 3 \
+                -vf "format=yuv420p,$chain" -f null - 2>"$d/err" \
+                || failures+=("$name ($chain): $(head -n 1 "$d/err")")
+        done <"$ROOT/$tool"
+    done
+    (( count >= 24 )) || { echo "found $count profile chains, expected the 24 the two tools define"; return 1; }
+    (( ${#failures[@]} == 0 )) || { printf '%s\n' "${failures[@]}"; return 1; }
+}
+
+# make_offset_audio_mpg DIR builds two 32 s MPGs in DIR: lead.mpg, whose
+# audio starts 0.3 s before the first picture, and lag.mpg, whose audio starts
+# after it (the vob muxer places it about 0.27 s later).
+make_offset_audio_mpg() {
+    ffmpeg -v error -y -f lavfi -i 'sine=frequency=1000:sample_rate=48000:duration=32.3' \
+        -itsoffset 0.3 -f lavfi -i 'testsrc2=size=160x120:rate=30000/1001:duration=32' \
+        -map 1:v -map 0:a -vsync 0 -c:v mpeg2video -b:v 1M -g 15 -c:a ac3 -b:a 192k \
+        -f vob "$1/lead.mpg" || { echo "could not build the leading-audio fixture"; return 1; }
+    ffmpeg -v error -y -itsoffset 0.3 -f lavfi -i 'sine=frequency=1000:sample_rate=48000:duration=31.7' \
+        -f lavfi -i 'testsrc2=size=160x120:rate=30000/1001:duration=32' \
+        -map 1:v -map 0:a -vsync 0 -c:v mpeg2video -b:v 1M -g 15 -c:a ac3 -b:a 192k \
+        -f vob "$1/lag.mpg" || { echo "could not build the lagging-audio fixture"; return 1; }
+}
+
+# clip_audio_matches_picture LABEL FILE succeeds when FILE holds a 30 s clip,
+# its picture within 0.1 s of 30 s and its audio within 0.1 s of the picture.
+clip_audio_matches_picture() {
+    local video audio
+    video=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration -of default=nw=1:nk=1 "$2")
+    audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=duration -of default=nw=1:nk=1 "$2")
+    awk -v v="$video" -v a="$audio" 'BEGIN { d = v - a; if (d < 0) d = -d; exit !(v > 29.9 && v < 30.1 && d < 0.1) }' \
+        || { echo "$1: clip audio lasts ${audio}s against ${video}s of picture, for a 30 s clip"; return 1; }
+}
+
+# A --test clip cuts 30 s from a longer source. Audio that starts before the
+# first picture has that lead-in trimmed, and audio that starts after it is
+# padded with silence up to it; either way the clip's audio must run to the
+# clip's picture end, not stop short of it or run past it.
+t_enhance_video_test_clip_audio_offset() {
+    local d; d=$(workdir test_clip_offset)
+    make_offset_audio_mpg "$d" || return 1
+    local kind treatment out output
+    for kind in lead lag; do
+        treatment='0.3[0-9]*s before the first frame; that audio-only lead-in is dropped'
+        [[ $kind == lead ]] || treatment='0.2[0-9]*s after the first frame; [0-9]* samples of silence pad the gap'
+        mkdir -p "$d/$kind"
+        out=$("$ROOT/video_processing/enhance_video.sh" "$d/$kind.mpg" --profile none --scale 1 --crf 30 \
+            --preset ultrafast --audio aac --test --output-dir "$d/$kind" --yes 2>&1) \
+            || { echo "$kind: test clip failed: $out"; return 1; }
+        grep -q "^A/V origin:    source audio starts $treatment" <<<"$out" \
+            || { echo "$kind: audio treatment not stated: $out"; return 1; }
+        grep -q '^A/V duration:  verified (.*preview clip' <<<"$out" \
+            || { echo "$kind: clip end not verified: $out"; return 1; }
+        output=$(find "$d/$kind" -maxdepth 1 -name '*_TEST.mp4' -print -quit)
+        [[ -n $output ]] || { echo "$kind: no test MP4 produced"; return 1; }
+        clip_audio_matches_picture "$kind" "$output" || return 1
+    done
+    return 0
+}
+
+# The same for dvd_transcode.sh, whose test mode does not run the A/V checks:
+# the clip, which --test writes as NAME_TEST.mp4 beside -o NAME.mp4, is
+# measured here directly.
+t_dvd_transcode_test_clip_audio_offset() {
+    local d; d=$(workdir dvd_transcode_test_clip_offset)
+    make_offset_audio_mpg "$d" || return 1
+    local kind out
+    for kind in lead lag; do
+        out=$(printf 'y\n' | VIDEO_PRESERVATION_ROOT="$d/root" "$ROOT/dvd_preservation/dvd_transcode.sh" \
+            "$d/$kind.mpg" --profile none --crf 30 --preset ultrafast --test -o "$d/$kind.mp4" 2>&1) \
+            || { echo "$kind: test clip failed: $out"; return 1; }
+        [[ -f $d/${kind}_TEST.mp4 ]] || { echo "$kind: no test MP4 produced: $out"; return 1; }
+        clip_audio_matches_picture "$kind" "$d/${kind}_TEST.mp4" || return 1
+    done
     return 0
 }
 
@@ -2332,7 +2453,7 @@ PY
         || { echo "line repair action wrong: $out"; return 1; }
     [[ -s "$d/stills/bad_00-00-01.502_line.png" && -s "$d/stills/bad_00-00-01.502_line_rows.png" ]] \
         || { echo "line stills not written: $(ls "$d/stills" 2>&1)"; return 1; }
-    [[ $(ffprobe -v error -show_entries stream=width -of csv=p=0 "$d/stills/bad_00-00-01.502_line_rows.png") -eq 1440 ]] \
+    [[ $(ffprobe -v error -show_entries stream=width -of default=nw=1:nk=1 "$d/stills/bad_00-00-01.502_line_rows.png") -eq 1440 ]] \
         || { echo "rows still of a 48-row streak is not at 2x"; return 1; }
     out=$(python3 "$dir/judge_dropouts.py" --events "$d/lines.json" \
         --alignment "$d/align_src.json" 2>&1) \
@@ -2761,7 +2882,7 @@ t_dropout_series_export() {
 
     # DV in a container reports the same codec, and its frames sit behind
     # container headers where the fixed-size arithmetic would walk off.
-    ffmpeg -v error -y -i "$d/ntsc.dv" -c copy "$d/wrapped.avi" \
+    ffmpeg -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$d/wrapped.avi" \
         || { echo "could not wrap the DV fixture in an AVI"; return 1; }
     out=$(python3 "$detector" --no-yavg --no-ydif --duration 00:00:01 \
         --series "$d/avi_series" --no-view-script "$d/wrapped.avi" 2>&1) \
@@ -2938,9 +3059,9 @@ t_render_comparison_layouts() {
 
     local side_dims wipe_dims
     side_dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-        -of csv=p=0:s=x "$d/side.mp4")
+        -of default=nw=1:nk=1 "$d/side.mp4" | paste -sd x -)
     wipe_dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-        -of csv=p=0:s=x "$d/wipe.mp4")
+        -of default=nw=1:nk=1 "$d/wipe.mp4" | paste -sd x -)
     [[ $side_dims == 320x120 ]] || { echo "side-by-side dimensions are $side_dims, expected 320x120"; return 1; }
     [[ $wipe_dims == 160x144 ]] \
         || { echo "wipe dimensions are $wipe_dims, expected 160x144 including its 24px marker band"; return 1; }
@@ -3554,7 +3675,7 @@ make_mpg_placement_fixture() {  # make_mpg_placement_fixture <dir>
         -map '[v]' -map 5:a -c:v mpeg2video -q:v 2 -g 15 -c:a mp2 -vsync passthrough \
         -f mpeg "$d/disc.mpg" || return 1
     local frames; frames=$(ffprobe -v error -count_frames -select_streams v:0 \
-        -show_entries stream=nb_read_frames -of csv=p=0 "$d/disc.mpg")
+        -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$d/disc.mpg")
     [[ $frames == 278 ]] || { echo "MPG fixture has $frames frames, expected 278 (5+90+90+3+90)"; return 1; }
 
     mkdir -p "$d/tape.annotations" "$d/disc.annotations"
@@ -4451,12 +4572,15 @@ t_dual_compare_no_save_prompts() {
     cp -- "$d/progressive.mp4" "$d/disc.mpg"
     cat >"$d/bin/mpv" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >"$VIEWER_STUB_LOG"
+printf '%s\n' "wayland=${WAYLAND_DISPLAY:-}" "$@" >"$VIEWER_STUB_LOG"
 STUB
     printf '#!/usr/bin/env bash\nexit 0\n' >"$d/bin/xdg-open"
     chmod +x "$d/bin/"*
     local out
-    out=$(VIEWER_STUB_LOG="$d/launch" TMPDIR="$d/tmp" PATH="$d/bin:$PATH" timeout 60 \
+    # A Wayland session with XWayland: Wayland ignores --geometry's position,
+    # so mpv must start without WAYLAND_DISPLAY and open an X11 window.
+    out=$(WAYLAND_DISPLAY=wayland-test DISPLAY=:99 \
+        VIEWER_STUB_LOG="$d/launch" TMPDIR="$d/tmp" PATH="$d/bin:$PATH" timeout 60 \
         "$ROOT/compare/dual_compare.sh" --aligned --diff --no-save --software-render \
         --compare-dir "$d/unused" "$d/disc.iso" "$d/interlaced.mpg" 2>&1 </dev/null) \
         || { echo "--no-save asked without a terminal: $out"; return 1; }
@@ -4465,6 +4589,8 @@ STUB
     grep -qxF -- "$d/disc.mpg" "$d/launch" \
         && grep -qxF -- "--external-file=$d/interlaced.mpg" "$d/launch" \
         || { echo "--no-save did not reuse extraction in the given order"; return 1; }
+    [[ $(head -n 1 "$d/launch") == wayland= ]] \
+        || { echo "mpv was started on the Wayland display, which ignores --geometry's position"; return 1; }
     [[ ! -e "$d/unused" && -z $(ls -A "$d/tmp") ]] \
         || { echo "--no-save left session state behind"; return 1; }
 }
@@ -4551,7 +4677,7 @@ t_dv_annotate_one_dv() {
 for arg in "$@"; do
     case "$arg" in --script=*) viewer_lua=${arg#--script=} ;; esac
 done
-record=$(printf '%s\t' "$@")
+record=$(printf '%s\t' "wayland=${WAYLAND_DISPLAY:-}" "$@")
 printf '%s\n' "$record" >>"$MPV_STUB_LAUNCHES"
 exec texlua "$MPV_STUB_HARNESS" "$viewer_lua"
 STUB
@@ -4622,9 +4748,11 @@ for _, line in ipairs(commands) do report:write("cmd\t", line, "\n") end
 report:close()
 LUA
     local start; start="$d/started"; : >"$start"
+    # The session is a Wayland one with XWayland unless RUN_DISPLAY is set empty.
     run() {  # run <play> <zenity answers> <dv_annotate options...>
         local play=$1 answers=$2; shift 2
         printf '%b' "$answers" >"$d/zenity-queue"
+        WAYLAND_DISPLAY=wayland-test DISPLAY="${RUN_DISPLAY-:99}" \
         MPV_STUB_PLAY="$play" MPV_STUB_HARNESS="$d/harness.lua" MPV_STUB_LAUNCHES="$d/launches" \
             MPV_STUB_REPORT="$d/report" ZENITY_QUEUE="$d/zenity-queue" PATH="$d/bin:$PATH" \
             timeout 120 "$ROOT/dv/dv_annotate.sh" --compare-dir "$d/cmp" "$@" "$d/ntsc.dv" </dev/null 2>&1
@@ -4640,6 +4768,10 @@ LUA
     done
     [[ $launch != *--af=* && $launch != *--input-ipc-server* ]] \
         || { echo "one window was given a pan filter or a peer socket: $launch"; return 1; }
+    # Wayland ignores --geometry's position, so with XWayland present mpv
+    # starts without WAYLAND_DISPLAY and opens an X11 window.
+    [[ $launch == $'wayland=\t'* ]] \
+        || { echo "mpv was started on the Wayland display, which ignores --geometry's position: $launch"; return 1; }
     [[ -z $(<"$d/zenity-queue") ]] || { echo "unused zenity answers: $(<"$d/zenity-queue")"; return 1; }
     python3 - "$ann" "$session/resume.json" "$d/report" "$(realpath -m -- "$d/ntsc.dv")" <<'PY' || return 1
 import json, sys
@@ -4677,9 +4809,15 @@ PY
     grep -qF -- $'--start=45.0\t' "$d/launches" \
         || { echo "--resume did not start at the saved position: $(<"$d/launches")"; return 1; }
     : >"$d/launches"
-    out=$(run none '' --start 1:00) || { echo "--start failed: $(tail -5 <<<"$out")"; return 1; }
+    out=$(RUN_DISPLAY='' run none '' --start 1:00) || { echo "--start failed: $(tail -5 <<<"$out")"; return 1; }
     grep -qF -- $'--start=60.0\t' "$d/launches" \
         || { echo "--start 1:00 did not start at 60 s: $(<"$d/launches")"; return 1; }
+    # Without XWayland the window stays on Wayland, and the run says that the
+    # desktop places it.
+    grep -qF -- $'wayland=wayland-test\t' "$d/launches" \
+        || { echo "mpv lost the Wayland display with no X display to use: $(<"$d/launches")"; return 1; }
+    grep -qF 'Windows: placed by the desktop' <<<"$out" \
+        || { echo "unplaceable windows not reported: $(tail -5 <<<"$out")"; return 1; }
 
     # A mark that cannot be written says so in the window and the terminal, and
     # is logged with the helper's reason without --debug, with nothing else.
@@ -4939,11 +5077,11 @@ t_daily_dv_recursive_grouping() {
     local d="$TMPROOT/dv_recursive" tree="$TMPROOT/dv_recursive/tree"
     local root="$TMPROOT/dv_recursive/pres"
     mkdir -p "$tree/one/deeper" "$tree/two"
-    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -c copy \
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy \
         "$tree/one/deeper/dv.20200102-030405.avi" || return 1
-    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -c copy \
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy \
         "$tree/two/dv.20200102-113000.avi" || return 1
-    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -c copy \
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy \
         "$tree/two/dv.20200305-090000.avi" || return 1
 
     local out
@@ -5137,12 +5275,12 @@ t_daily_dv_encode_and_check() {
     local d="$TMPROOT/daily_dv" day="$TMPROOT/daily_dv/input/20200102"
     local outputs="$TMPROOT/daily_dv/outputs" bad="$TMPROOT/daily_dv/bad"
     mkdir -p "$day" "$outputs" "$bad"
-    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -c copy "$day/dv.20200102-030405.avi" \
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy "$day/dv.20200102-030405.avi" \
         || { echo "could not wrap first synthetic DV clip"; return 1; }
     ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -vf negate -c:v dvvideo \
         -pix_fmt yuv411p -c:a pcm_s16le -f dv "$d/second.dv" \
         || { echo "could not build second synthetic DV clip"; return 1; }
-    ffmpeg -v error -y -f dv -i "$d/second.dv" -c copy \
+    ffmpeg -v error -y -f dv -i "$d/second.dv" -r 30000/1001 -c copy \
         "$day/dv.20200102-040506.avi" \
         || { echo "could not wrap second synthetic DV clip"; return 1; }
     printf ignored >"$day/dv.20200102-ignored.txt"
@@ -5158,6 +5296,11 @@ t_daily_dv_encode_and_check() {
         || { echo "daily DV output has the wrong chapter count"; return 1; }
     [[ $(vcodec "$output") == h264 && $(astream "$output") == aac,2 ]] \
         || { echo "daily DV output has the wrong stream contract"; return 1; }
+    local colour; colour=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$output" | paste -sd, -)
+    [[ $colour == smpte170m,smpte170m,smpte170m ]] \
+        || { echo "daily DV output is not labelled SMPTE 170M: $colour"; return 1; }
     mapfile -t titles < <(ffprobe -v error -show_entries chapter_tags=title \
         -of default=nw=1:nk=1 "$output")
     [[ ${titles[*]} == '2020-01-02 03:04:05 2020-01-02 04:05:06' ]] \
@@ -5186,6 +5329,23 @@ t_daily_dv_encode_and_check() {
     grep -qF 'Source segments:     2 passed, 0 failed' <<<"$out" \
         || { echo "checker did not verify both source segment durations"; return 1; }
 
+    # Without --day, the newest day with an output is the frontier: an earlier
+    # day without one is a gap, and a later one has not been reached yet.
+    local early="$d/input/20200101" late="$d/input/20200103"
+    mkdir -p "$early" "$late"
+    cp -- "$day/dv.20200102-030405.avi" "$early/dv.20200101-030405.avi"
+    cp -- "$day/dv.20200102-030405.avi" "$late/dv.20200103-030405.avi"
+    out=$(timeout 120 "$ROOT/video_processing/check_daily_distribution.sh" --kind dv \
+        --input-root "$d/input" --output-root "$outputs" 2>&1); local rc=$?
+    (( rc == 1 )) || { echo "a gap before the frontier exited $rc, expected 1: $out"; return 1; }
+    grep -qF 'Processing frontier: 20200102 (latest produced day)' <<<"$out" \
+        || { echo "the frontier is not the newest produced day: $out"; return 1; }
+    grep -q '^GAP   \[20200101\]' <<<"$out" \
+        || { echo "a day before the frontier without an output is not a gap: $out"; return 1; }
+    grep -q '^PEND  \[20200103\]' <<<"$out" \
+        || { echo "a day beyond the frontier is not pending: $out"; return 1; }
+    rm -rf -- "$early" "$late"
+
     # A stream-identical copy with chapters stripped must be rejected for the
     # precise workflow property it lost, rather than passing format/duration.
     ffmpeg -v error -y -i "$output" -map 0 -map_chapters -1 -c copy "$bad/20200102.mp4" \
@@ -5197,6 +5357,74 @@ t_daily_dv_encode_and_check() {
         || { echo "checker did not identify the missing chapters"; return 1; }
     grep -qF 'Missing from output: 2' <<<"$out" \
         || { echo "checker did not account for both omitted source clips"; return 1; }
+}
+
+# A command that fails under set -e, rather than a die, ends the daily DV
+# encoder inside main(). Its EXIT trap must still remove the partial output
+# and the work folder, and the run must end with the failed command's status.
+# A clip's start is the earlier clips' lengths added up, each rounded to the
+# microsecond, so it can fall just after the clip's first picture as well as
+# just before it. The keyframe must be on that picture either way, at both
+# output frame rates.
+t_daily_dv_clip_keyframes() {
+    local d="$TMPROOT/daily_dv_keyframes" day="$TMPROOT/daily_dv_keyframes/input/20200102"
+    mkdir -p "$day"
+    # 31 frames last 1.03436666...s, so the second clip starts at 1.034367s.
+    { cat "$FIXTURES/ntsc.dv"; dd if="$FIXTURES/ntsc.dv" bs=120000 count=1 status=none; } \
+        >"$d/first.dv" || { echo "could not build a 31-frame DV clip"; return 1; }
+    ffmpeg -v error -y -f dv -i "$d/first.dv" -r 30000/1001 -c copy "$day/dv.20200102-030405.avi" \
+        || { echo "could not wrap the 31-frame DV clip"; return 1; }
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy "$day/dv.20200102-040506.avi" \
+        || { echo "could not wrap the second DV clip"; return 1; }
+    local frames
+    frames=$(ffprobe -v error -select_streams v:0 -count_packets \
+        -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$day/dv.20200102-030405.avi")
+    [[ $frames == 31 ]] || { echo "the first DV clip has ${frames:-no} frames, not 31"; return 1; }
+    local mode output out
+    local -a mode_args
+    for mode in 29.97 59.94; do
+        output="$d/$mode.mp4"
+        mode_args=()
+        [[ $mode == 29.97 ]] && mode_args=(--mode0)
+        out=$(timeout 180 "$ROOT/video_processing/create_daily_dv_distribution.sh" \
+            "${mode_args[@]}" --preset ultrafast --yes -o "$output" "$day" 2>&1) \
+            || { echo "$mode fps daily DV encode failed: $out"; return 1; }
+        grep -qF 'Clip keyframes OK: 1 clip start(s)' <<<"$out" \
+            || { echo "$mode fps daily DV encode did not verify its clip keyframes: $out"; return 1; }
+        ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags -of csv=p=0 "$output" \
+            | awk -F, '$2 ~ /K/ {d = $1 - 31 * 1001 / 30000; if (d < 0) d = -d; if (d < 0.0005) found = 1}
+                       END {exit !found}' \
+            || { echo "$mode fps output has no keyframe on the second clip's first picture"; return 1; }
+    done
+}
+
+t_daily_dv_cleanup_after_failure() {
+    local d; d=$(workdir daily_dv_failure ntsc.dv)
+    local day="$d/input/20200102" outputs="$d/outputs" bin="$d/bin"
+    mkdir -p "$day" "$outputs" "$bin"
+    ffmpeg -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$day/dv.20200102-030405.avi" \
+        || { echo "could not wrap the synthetic DV clip"; return 1; }
+    # The first stream check of the finished encode fails.
+    local real_ffprobe; real_ffprobe=$(command -v ffprobe)
+    cat >"$bin/ffprobe" <<'STUB'
+#!/usr/bin/env bash
+if [[ " $* " == *" stream=codec_name "* && " $* " == *"/.daily_distribution."* ]]; then
+    exit 7
+fi
+exec "$REAL_FFPROBE" "$@"
+STUB
+    chmod +x "$bin/ffprobe"
+    local id=daily-dv-failure out rc
+    out=$(PATH="$bin:$PATH" REAL_FFPROBE="$real_ffprobe" timeout 180 \
+        "$ROOT/video_processing/create_daily_dv_distribution.sh" --mode0 --preset ultrafast \
+        --yes --run-id "$id" -o "$outputs/20200102.mp4" "$day" 2>&1); rc=$?
+    (( rc == 7 )) \
+        || { echo "the failed check did not end the run with its status 7 (exit $rc): $out"; return 1; }
+    [[ -z $(find "$outputs" -mindepth 1 -print -quit) ]] \
+        || { echo "the failed encode left files beside its output: $(ls -A "$outputs")"; return 1; }
+    local run; run=$(find "$VIDEO_PRESERVATION_ROOT" -type d -name "$id" -print -quit)
+    [[ -n $run ]] || { echo "the run folder was not found: $out"; return 1; }
+    [[ ! -e $run/work ]] || { echo "the failed encode left its work folder: $(ls -A "$run/work")"; return 1; }
 }
 
 # AVI exposes DV audio as a separate container stream even though the same
@@ -5345,6 +5573,10 @@ t_daily_avchd_encode_and_check() {
         || { echo "daily AVCHD planner did not recognize the supported layout"; return 1; }
     grep -qF 'Chapters:       2 (one per camera clip)' <<<"$out" \
         || { echo "daily AVCHD planner has the wrong chapter count"; return 1; }
+    # The second clip starts at 0.256s, the first clip's container duration,
+    # 5.8 ms after the nearest 59.94 fps picture.
+    grep -qF 'Clip keyframes OK: 1 clip start(s)' <<<"$out" \
+        || { echo "daily AVCHD encode did not verify its clip keyframes: $out"; return 1; }
     local first second
     first=$(grep -nF '2020-01-02 03:04:05' <<<"$out" | tail -1 | cut -d: -f1)
     second=$(grep -nF '2020-01-02 04:05:06' <<<"$out" | tail -1 | cut -d: -f1)
@@ -5380,6 +5612,36 @@ t_daily_avchd_encode_and_check() {
         || { echo "checker did not count the AVCHD day as fully valid"; return 1; }
     grep -qF 'Source segments:     2 passed, 0 failed' <<<"$out" \
         || { echo "checker did not verify both AVCHD segment durations"; return 1; }
+}
+
+# The daily AVCHD output is labelled BT.709, and labelling must not change the
+# pictures. An unlabelled source counts as BT.601, so a conversion to BT.709
+# would move this red's luma by about 11 levels.
+t_daily_avchd_colour_labelled() {
+    local d="$TMPROOT/daily_avchd_colour" day="$TMPROOT/daily_avchd_colour/input/20200102"
+    mkdir -p "$day" "$d/outputs"
+    local clip="$day/sony.20200102-030405.00001.MTS" output="$d/outputs/20200102.mp4"
+    build_avchd_clip "$clip" 'color=c=0xC83228:size=1920x1080:rate=30000/1001:duration=0.25' \
+        || { echo "could not build the synthetic AVCHD clip"; return 1; }
+    local out
+    out=$(timeout 180 "$ROOT/video_processing/create_daily_avchd_distribution.sh" \
+        --threads 4 --preset ultrafast --yes -o "$output" --log "$d/run.log" "$day" 2>&1) \
+        || { echo "daily AVCHD encode failed: $out"; return 1; }
+    local colour; colour=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$output" | paste -sd, -)
+    [[ $colour == bt709,bt709,bt709 ]] \
+        || { echo "daily AVCHD output is not labelled BT.709: $colour"; return 1; }
+    yuv_avg() {
+        ffmpeg -v error -i "$1" -vf format=yuv444p,scale=1:1:flags=area -frames:v 1 \
+            -f rawvideo - 2>/dev/null | od -An -tu1 | xargs
+    }
+    local source_yuv output_yuv
+    source_yuv=$(yuv_avg "$clip"); output_yuv=$(yuv_avg "$output")
+    awk -v a="$source_yuv" -v b="$output_yuv" 'BEGIN {
+        if (split(a, x, " ") != 3 || split(b, y, " ") != 3) exit 1
+        for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -3 || d > 3) exit 1 }
+    }' || { echo "labelling changed the pictures: source YUV $source_yuv, output $output_yuv"; return 1; }
 }
 
 t_sony_contact_sheets() {
@@ -5441,7 +5703,9 @@ prefix=${!#}
 if [[ -n ${CAPTURE_STUB_BLOCK-} ]]; then
     printf 'TRUNCATED' >"${prefix}001.dv"
     printf 'dvgrab-ready:%s\n' "$PPID" >>"$CAPTURE_READY_LOG"
-    trap 'printf "dvgrab-signal\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT TERM HUP
+    trap 'printf "dvgrab-signal:INT\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT
+    trap 'printf "dvgrab-signal:TERM\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' TERM
+    trap 'printf "dvgrab-signal:HUP\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' HUP
     while :; do sleep 0.1; done
 fi
 cp -- "$CAPTURE_DV_FIXTURE" "${prefix}001.dv"
@@ -5523,7 +5787,11 @@ STUB
             printf -v command "'%s' -o '%s' -d 30 'Interrupted passthrough'" \
                 "$ROOT/capture/digital8/capture_passthrough.sh" "$root"
         fi
-        ( printf 'y\n' | CAPTURE_STUB_LOG="$calls" CAPTURE_DV_FIXTURE="$FIXTURES/ntsc.dv" \
+        # A terminal starts a capture with SIGINT and SIGQUIT at their defaults,
+        # but a script's background job starts with both ignored, and uutils
+        # timeout passes that on, so the subshell restores them.
+        ( trap - INT QUIT
+          printf 'y\n' | CAPTURE_STUB_LOG="$calls" CAPTURE_DV_FIXTURE="$FIXTURES/ntsc.dv" \
             CAPTURE_STUB_BLOCK=1 CAPTURE_READY_LOG="$ready" CAPTURE_SIGNAL_LOG="$signals" \
             PATH="$bin:$PATH" timeout --kill-after=2 10 script -qec "$command" /dev/null \
             >/dev/null 2>&1 ) &
@@ -5543,8 +5811,11 @@ STUB
         kill -INT -- "-$capture_pgid"
         wait "$runner"; rc=$?
         (( rc != 0 )) || { echo "interrupted $label capture reported success"; return 1; }
-        grep -qF 'dvgrab-signal' "$signals" \
-            || { echo "interrupted $label capture did not terminate dvgrab"; return 1; }
+        # timeout exits 124 when its time runs out and 137 when it had to kill.
+        (( rc != 124 && rc != 137 )) \
+            || { echo "interrupted $label capture ran on until timeout stopped it (exit $rc)"; return 1; }
+        grep -qsx 'dvgrab-signal:INT' "$signals" \
+            || { echo "the interrupt did not reach $label capture's dvgrab: $(cat -- "$signals" 2>/dev/null)"; return 1; }
         [[ -n $(find "$root" -type f -name '.in-progress-*.dv' -print -quit) ]] \
             || { echo "interrupted $label capture did not retain explicit in-progress media"; return 1; }
         [[ -z $(find "$root" -type f -name '*.dv' ! -name '.in-progress-*' -print -quit) ]] \
@@ -5594,7 +5865,9 @@ for arg in "$@"; do
 done
 if [[ -n ${CAPTURE_STUB_BLOCK-} ]]; then
     printf 'ffmpeg-ready:%s\n' "$PPID" >>"$CAPTURE_READY_LOG"
-    trap 'printf "ffmpeg-signal\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT TERM HUP
+    trap 'printf "ffmpeg-signal:INT\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT
+    trap 'printf "ffmpeg-signal:TERM\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' TERM
+    trap 'printf "ffmpeg-signal:HUP\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' HUP
     while :; do sleep 0.1; done
 fi
 [[ -z ${CAPTURE_STUB_FAIL-} ]] || exit 1
@@ -5605,7 +5878,9 @@ record="ffplay"; for arg in "$@"; do printf -v record '%s\t%s' "$record" "$arg";
 printf '%s\n' "$record" >>"$CAPTURE_STUB_LOG"
 if [[ -n ${CAPTURE_STUB_BLOCK-} ]]; then
     printf 'ffplay-ready:%s\n' "$PPID" >>"$CAPTURE_READY_LOG"
-    trap 'printf "ffplay-signal\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT TERM HUP
+    trap 'printf "ffplay-signal:INT\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' INT
+    trap 'printf "ffplay-signal:TERM\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' TERM
+    trap 'printf "ffplay-signal:HUP\n" >>"$CAPTURE_SIGNAL_LOG"; exit 130' HUP
     while :; do sleep 0.1; done
 fi
 STUB
@@ -5708,7 +5983,11 @@ STUB
     mkdir -p "$interrupted"
     printf -v interrupt_command "'%s' --svideo --output-dir '%s' 'Interrupted tape'" \
         "$ROOT/capture/Hauppauge610/capture-hauppauge.sh" "$interrupted"
-    ( printf '1\n\n' | CAPTURE_STUB_LOG="$calls" CAPTURE_MEDIA_FIXTURE="$FIXTURES/progressive.mkv" \
+    # A terminal starts a capture with SIGINT and SIGQUIT at their defaults,
+    # but a script's background job starts with both ignored, and uutils
+    # timeout passes that on, so the subshell restores them.
+    ( trap - INT QUIT
+      printf '1\n\n' | CAPTURE_STUB_LOG="$calls" CAPTURE_MEDIA_FIXTURE="$FIXTURES/progressive.mkv" \
         CAPTURE_STUB_BLOCK=1 CAPTURE_READY_LOG="$ready" CAPTURE_SIGNAL_LOG="$signals" \
         PATH="$bin:$PATH" timeout --kill-after=2 10 \
         script -qec "$interrupt_command" /dev/null >/dev/null 2>&1 ) &
@@ -5730,10 +6009,13 @@ STUB
     kill -INT -- "-$capture_pgid"
     wait "$runner"; rc=$?
     (( rc != 0 )) || { echo "interrupted Hauppauge capture reported success"; return 1; }
+    # timeout exits 124 when its time runs out and 137 when it had to kill.
+    (( rc != 124 && rc != 137 )) \
+        || { echo "interrupted Hauppauge capture ran on until timeout stopped it (exit $rc)"; return 1; }
     grep -qF 'ffmpeg-ready' "$ready" && grep -qF 'ffplay-ready' "$ready" \
         || { echo "interruption occurred before both capture children launched"; return 1; }
-    grep -qF 'ffmpeg-signal' "$signals" && grep -qF 'ffplay-signal' "$signals" \
-        || { echo "interruption did not terminate both capture children"; return 1; }
+    grep -qsx 'ffmpeg-signal:INT' "$signals" && grep -qsx 'ffplay-signal:INT' "$signals" \
+        || { echo "the interrupt did not reach both capture children: $(cat -- "$signals" 2>/dev/null)"; return 1; }
     [[ -n $(find "$interrupted" -type f -name '*.incomplete.mkv' -print -quit) ]] \
         || { echo "interrupted Hauppauge bytes were not labelled incomplete: $(find "$interrupted" -type f -printf '%P ')"; return 1; }
     [[ -z $(find "$interrupted" -type f -name '*.mkv' ! -name '*.incomplete.mkv' -print -quit) ]] \
@@ -5878,6 +6160,30 @@ reversed|--start 3.0 --end 2.0
 start_past_eof|--start 9.0
 end_past_eof|--end 9.0
 negative_start|--start -1.0
+CASES
+
+    # A start and end that round to one GOP, or an end in the GOP before a
+    # --start-next-gop start, leave no whole GOP to stream-copy. That is only
+    # known once the keyframes are scanned, so it is refused there, still
+    # leaving no output, no work folder and the input unchanged.
+    while IFS='|' read -r name args; do
+        d="$root/reject_$name"; mkdir -p "$d"
+        cp -- "$FIXTURES/interlaced_long.mpg" "$d/source.mpg"
+        out=$(cd "$d" && timeout 120 "$ROOT/dvd_preservation/dvd_trim.sh" \
+            $args --no-save-trimmed --skip-decode-check source.mpg </dev/null 2>&1)
+        rc=$?
+        (( rc != 0 )) || failures+=("$name range was accepted")
+        grep -q 'does not come after the start GOP' <<<"$out" \
+            || failures+=("$name range was not refused for its GOPs: $(tail -n 3 <<<"$out")")
+        [[ ! -e $d/source_trimmed.mpg && ! -e $d/source_trimmed.annotations ]] \
+            || failures+=("$name range left a public output or annotation")
+        [[ -z $(find "$d" -maxdepth 1 -type d -name '.dvd_trim_work.*' -print -quit) ]] \
+            || failures+=("$name range left its work folder")
+        [[ $(sha256sum <"$d/source.mpg") == "$source_sum" ]] \
+            || failures+=("$name range modified the input")
+    done <<'CASES'
+same_gop|--start 1.1 --end 1.3
+end_before_next_gop|--start 1.1 --start-next-gop --end 1.5
 CASES
 
     if ((${#failures[@]})); then
@@ -6141,7 +6447,7 @@ t_distribution_copy_is_compatible() {
     [[ $(astream "$out") == aac,2 ]] || { echo "--aac produced $(astream "$out")"; return 1; }
 
     local pf; pf=$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt \
-        -of csv=p=0 "$out" 2>/dev/null)
+        -of default=nw=1:nk=1 "$out" 2>/dev/null)
     [[ $(vcodec "$out") == h264 && $pf == yuv420p ]] \
         || { echo "expected h264/yuv420p, got $(vcodec "$out")/$pf"; return 1; }
 
@@ -6194,9 +6500,11 @@ t_distribution_copy_colorimetry() {
         [[ $standard != bt709 ]] || size=1280x720
         src="$d/${standard}.mp4"
         out="$d/${standard}_copy.mp4"
+        # setparams labels the pictures, and libx264 writes what it finds on
+        # them; it does not write ffmpeg's output -color_primaries or -color_trc.
         tags=()
         if [[ $standard != unknown ]]; then
-            tags=(-color_primaries "$standard" -color_trc "$standard" -colorspace "$standard")
+            tags=(-vf "setparams=color_primaries=$standard:color_trc=$standard:colorspace=$standard")
         fi
         ffmpeg -v error -f lavfi -i "testsrc2=size=${size}:rate=30:duration=0.2" \
             -an -c:v libx264 -preset ultrafast -pix_fmt yuv420p "${tags[@]}" "$src" \
@@ -6227,9 +6535,77 @@ t_distribution_copy_colorimetry() {
         || { echo "explicit SD encode failed: $msg"; return 1; }
     actual=$(ffprobe -v error -select_streams v:0 \
         -show_entries stream=color_space,color_transfer,color_primaries \
-        -of csv=p=0 "$d/unknown_crf21.mp4")
+        -of default=nw=1:nk=1 "$d/unknown_crf21.mp4" | paste -sd, -)
     [[ $actual == smpte170m,smpte170m,smpte170m ]] \
         || { echo "explicit SD tags missing: $actual"; return 1; }
+
+    # --smpte170m changes the labels only. On an HD-labelled source the
+    # pictures must decode exactly as the same encode without it, where a
+    # conversion to the SD matrix would change every one of them.
+    msg=$(echo y | timeout 60 "$ROOT/video_processing/encode_distribution_copy.sh" \
+        --preset ultrafast --smpte170m "$d/bt709.mp4" "$d/bt709_sd.mp4" 2>&1) \
+        || { echo "explicit SD encode of an HD source failed: $msg"; return 1; }
+    actual=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$d/bt709_sd.mp4" | paste -sd, -)
+    [[ $actual == smpte170m,smpte170m,smpte170m ]] \
+        || { echo "explicit SD tags missing on the HD source: $actual"; return 1; }
+    local plain relabelled
+    plain=$(ffmpeg -v error -i "$d/bt709_copy.mp4" -map 0:v -f md5 - 2>/dev/null)
+    relabelled=$(ffmpeg -v error -i "$d/bt709_sd.mp4" -map 0:v -f md5 - 2>/dev/null)
+    [[ -n $plain && $plain == "$relabelled" ]] \
+        || { echo "--smpte170m changed the pictures, not only their labels"; return 1; }
+
+    # An RGB source has no matrix to keep. The conversion to YUV uses the
+    # matrix players assume for unlabelled video of its size and labels it,
+    # and the source's primaries and transfer are kept. QuickTime RLE without
+    # labels reports no matrix at all, so only its pixel format says RGB.
+    rgb_avg() {
+        ffmpeg -v error -i "$1" -vf format=rgb24,scale=1:1:flags=area -frames:v 1 \
+            -f rawvideo - 2>/dev/null | od -An -tu1 | xargs
+    }
+    ffmpeg -v error -f lavfi -i "color=c=0xC83228:size=320x240:rate=30:duration=0.2" \
+        -vf format=rgb24 -c:v qtrle "$d/rgb_sd.mov" \
+        || { echo "could not make the SD RGB input"; return 1; }
+    ffmpeg -v error -f lavfi -i "color=c=0xC83228:size=1280x720:rate=30:duration=0.2" \
+        -vf format=gbrp,setparams=color_primaries=bt709:color_trc=iec61966-2-1 \
+        -c:v ffv1 "$d/rgb_hd.mkv" \
+        || { echo "could not make the HD RGB input"; return 1; }
+    local case input matrix
+    for case in "rgb_sd.mov smpte170m,unknown,unknown" "rgb_hd.mkv bt709,iec61966-2-1,bt709"; do
+        input=${case%% *}; expected=${case#* }; matrix=${expected%%,*}
+        out="$d/${input%.*}_copy.mp4"
+        msg=$(echo y | timeout 60 "$ROOT/video_processing/encode_distribution_copy.sh" \
+            --preset ultrafast "$d/$input" "$out" 2>&1) \
+            || { echo "RGB encode of $input failed: $msg"; return 1; }
+        grep -qF "RGB converted with the $matrix matrix" <<<"$msg" \
+            || { echo "the plan did not name the $matrix conversion of $input: $msg"; return 1; }
+        actual=$(ffprobe -v error -select_streams v:0 \
+            -show_entries stream=color_space,color_transfer,color_primaries \
+            -of default=nw=1:nk=1 "$out" | paste -sd, -)
+        [[ $actual == "$expected" ]] \
+            || { echo "$input became $actual, expected $expected"; return 1; }
+    done
+    # Decoded by its labels, the HD copy shows the source's colour. The SD
+    # matrix labelled BT.709 would show this red 8 to 10 levels off.
+    local source_rgb copy_rgb
+    source_rgb=$(rgb_avg "$d/rgb_hd.mkv"); copy_rgb=$(rgb_avg "$d/rgb_hd_copy.mp4")
+    awk -v a="$source_rgb" -v b="$copy_rgb" 'BEGIN {
+        if (split(a, x, " ") != 3 || split(b, y, " ") != 3) exit 1
+        for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -3 || d > 3) exit 1 }
+    }' || { echo "the HD RGB copy decodes to $copy_rgb, the source to $source_rgb"; return 1; }
+
+    # --smpte170m on an RGB source converts with the SD matrix it labels.
+    msg=$(echo y | timeout 60 "$ROOT/video_processing/encode_distribution_copy.sh" \
+        --preset ultrafast --smpte170m "$d/rgb_hd.mkv" "$d/rgb_hd_sd.mp4" 2>&1) \
+        || { echo "explicit SD encode of the HD RGB source failed: $msg"; return 1; }
+    grep -qF 'RGB converted with the smpte170m matrix; smpte170m tags applied' <<<"$msg" \
+        || { echo "the plan did not name the SD conversion: $msg"; return 1; }
+    actual=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$d/rgb_hd_sd.mp4" | paste -sd, -)
+    [[ $actual == smpte170m,smpte170m,smpte170m ]] \
+        || { echo "explicit SD tags missing on the RGB source: $actual"; return 1; }
 }
 
 # ---------------------------------------------------------------- chapters
@@ -6336,7 +6712,7 @@ for chapter in json.load(sys.stdin).get("chapters", []):
 
 # Ordered codec_type of every stream, space separated.
 stream_kinds() {
-    ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'
+    ffprobe -v error -show_entries stream=codec_type -of default=nw=1:nk=1 "$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'
 }
 
 # Hash of one audio track's packets. A track that was re-encoded, or a
@@ -7132,6 +7508,54 @@ STUB
     (( leaked == 0 )) || { echo "$leaked temporary directories leaked after refusing a stale recovery"; return 1; }
 }
 
+# A command that fails under set -e, rather than a die, ends daily_chapters.sh
+# inside main(). Once the session is live its EXIT trap must still keep the
+# edited recovery, say how to apply it, remove the verification scratch and
+# end with the failed command's status.
+t_daily_chapters_failure_in_live_session() {
+    local d; d=$(workdir daily_chapters_live_failure progressive.mp4)
+    local kit="$d/toolkit" log="$d/viewer-calls" bin="$d/bin" scratch="$d/scratch"
+    daily_chapters_toolkit "$kit"
+    mkdir -p "$bin" "$scratch"
+    local video="$d/video.mp4"
+    embed_chapters "$d/progressive.mp4" "$video" '0:One' '1000:Two' \
+        || { echo "could not build a chaptered fixture"; return 1; }
+    # Once the viewer has saved its edits, the stream check before they are
+    # applied fails, as a probe of a file that has gone away would.
+    local real_ffprobe; real_ffprobe=$(command -v ffprobe)
+    cat >"$bin/ffprobe" <<'STUB'
+#!/usr/bin/env bash
+if [[ -e $VIEWER_STUB_LOG.handed && " $* " == *" stream=codec_type "* ]]; then
+    exit 7
+fi
+exec "$REAL_FFPROBE" "$@"
+STUB
+    chmod +x "$bin/ffprobe"
+    local out rc
+    out=$(PATH="$bin:$PATH" REAL_FFPROBE="$real_ffprobe" VIEWER_STUB_LOG="$log" \
+        TMPDIR="$scratch" timeout 120 "$kit/daily_chapters.sh" edit --yes "$video" 2>&1); rc=$?
+    (( rc == 7 )) \
+        || { echo "the failed command did not end the edit with its status 7 (exit $rc): $out"; return 1; }
+    local recovery="$video.daily-chapters-recovery.annotations"
+    [[ -f $recovery/original.tsv && -f $recovery/chapters_raw.tsv && -f $recovery/chapters.txt ]] \
+        || { echo "the edited recovery was not kept: $out"; return 1; }
+    grep -qF 'Scene 1' "$recovery/chapters_raw.tsv" \
+        || { echo "the kept recovery lost the viewer's edits"; return 1; }
+    grep -qF "Edited chapters preserved for recovery: $recovery" <<<"$out" \
+        || { echo "the kept recovery was not reported: $out"; return 1; }
+    [[ -z $(find "$scratch" -mindepth 1 -maxdepth 1 -name 'daily_chapters.*' -print -quit) ]] \
+        || { echo "the verification scratch was not removed"; return 1; }
+    # The printed command is the user's way back, so it has to work as printed.
+    local apply
+    apply=$(sed -n '/^To apply this recovery later:$/{n;p;q}' <<<"$out")
+    [[ -n $apply ]] || { echo "no command to apply the recovery was printed: $out"; return 1; }
+    out=$(bash -c "$apply" 2>&1) \
+        || { echo "the printed recovery command failed: $apply: $out"; return 1; }
+    local rows; rows=$(chapter_rows "$video")
+    [[ $rows == $'0.000|Scene 1\n1.000|Scene 2' ]] \
+        || { echo "the printed recovery command did not apply the edits: $rows"; return 1; }
+}
+
 # A pending recovery is durable by design and can outlive the session that made
 # it, so it sits in the collection while other batch tools run over the same
 # directories. The symlink is a second name for a video already in their lists.
@@ -7299,13 +7723,15 @@ t_daily_chapters_streams_preserved() {
         || { echo "could not build the source"; return 1; }
 
     # A target with everything a naive rewrite loses: a second audio track
-    # (digitally silent), a subtitle track, and more chapters than are
-    # arriving, so a carried-forward chapter track would be visible.
+    # (digitally silent), a subtitle track, more chapters than are arriving,
+    # so a carried-forward chapter track would be visible, and colour labels,
+    # set in the copied H.264 stream itself.
     printf '1\n00:00:00,000 --> 00:00:01,000\ncaption\n\n' >"$d/subs.srt"
     ffmpeg -hide_banner -nostdin -v error -y -i "$d/progressive.mp4" \
         -f lavfi -t 2 -i anullsrc=r=48000:cl=stereo -i "$d/subs.srt" \
         -map 0:v:0 -map 0:a:0 -map 1:a:0 -map 2:s:0 \
-        -c:v copy -c:a:0 copy -c:a:1 aac -c:s mov_text "$d/layered.mp4" \
+        -c:v copy -bsf:v h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6 \
+        -c:a:0 copy -c:a:1 aac -c:s mov_text "$d/layered.mp4" \
         || { echo "could not build a multi-track target"; return 1; }
     embed_chapters "$d/layered.mp4" "$target" '0:Old one' '500:Old two' '1200:Old three' \
         || { echo "could not chapter the multi-track target"; return 1; }
@@ -7313,6 +7739,11 @@ t_daily_chapters_streams_preserved() {
     local kinds; kinds=$(stream_kinds "$target")
     [[ $kinds == 'video audio audio subtitle data' ]] \
         || { echo "the prepared target has an unexpected layout: $kinds"; return 1; }
+    local colour; colour=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$target" | paste -sd, -)
+    [[ $colour == smpte170m,smpte170m,smpte170m ]] \
+        || { echo "the prepared target is not labelled SMPTE 170M: $colour"; return 1; }
     local audible silent
     audible=$(ahash "$target" 0); silent=$(ahash "$target" 1)
     [[ -n $audible && -n $silent ]] || { echo "could not hash the audio tracks"; return 1; }
@@ -7337,6 +7768,11 @@ t_daily_chapters_streams_preserved() {
         || { echo "the rewrite did not preserve every media stream: $kinds"; return 1; }
     [[ $(ahash "$target" 0) == "$audible" && $(ahash "$target" 1) == "$silent" ]] \
         || { echo "an audio track was re-encoded or reordered"; return 1; }
+    colour=$(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=color_space,color_transfer,color_primaries \
+        -of default=nw=1:nk=1 "$target" | paste -sd, -)
+    [[ $colour == smpte170m,smpte170m,smpte170m ]] \
+        || { echo "the chapter rewrite lost the colour labels: $colour"; return 1; }
     local rows; rows=$(chapter_rows "$target")
     [[ $rows == $'0.000|Opening\n1.000|Cake' ]] \
         || { echo "chapters were not transferred: $rows"; return 1; }
@@ -8188,7 +8624,7 @@ t_extract_chapter_ranges_discontinuous() {
     ffmpeg -v error -xerror -i "$out" -f null - >/dev/null 2>&1 \
         || { echo "combined output does not decode cleanly"; return 1; }
     [[ -n $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
-        -of csv=p=0 "$out") ]] || { echo "combined output lost audio"; return 1; }
+        -of default=nw=1:nk=1 "$out") ]] || { echo "combined output lost audio"; return 1; }
     [[ $(sha256sum <"$in") == "$in_sum" ]] \
         || { echo "discontinuous extraction modified its source"; return 1; }
 
@@ -8296,7 +8732,7 @@ CASES
 t_capture_alignment_modes() {
     local d; d=$(workdir capalign ntsc.dv)
     local tool="$ROOT/dv/check_capture_alignment.py"
-    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -c copy "$d/tape.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$d/tape.avi" \
         || { echo "could not build the DV-in-AVI fixture"; return 1; }
 
     # A clean head trim of 2 frames: offset +2 from beginning to end.
@@ -8346,7 +8782,7 @@ t_capture_alignment_modes() {
       for _ in 1 2 3 4 5 6 7 8; do dd if="$d/ntsc.dv" bs=120000 skip=5 count=1 status=none; done
       dd if="$d/ntsc.dv" bs=120000 skip=13 count=17 status=none
     } > "$d/static_src.dv"
-    ffmpeg -hide_banner -v error -y -i "$d/static_src.dv" -c copy "$d/static.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/static_src.dv" -r 30000/1001 -c copy "$d/static.avi" \
         || { echo "could not build the static-run fixture"; return 1; }
     dd if="$d/static_src.dv" of="$d/static.dv" bs=120000 skip=2 status=none
     out=$(python3 "$tool" --capture-dir "$d" --guess 2 --exhaustive "$d/static.dv" 2>&1)
@@ -8367,7 +8803,7 @@ t_capture_alignment_modes() {
       for _ in 1 2 3; do dd if="$d/ntsc.dv" bs=120000 skip=14 count=1 status=none; done
       dd if="$d/ntsc.dv" bs=120000 skip=18 count=12 status=none
     } > "$d/two_src.dv"
-    ffmpeg -hide_banner -v error -y -i "$d/two_src.dv" -c copy "$d/tworuns.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/two_src.dv" -r 30000/1001 -c copy "$d/tworuns.avi" \
         || { echo "could not build the two-run fixture"; return 1; }
     dd if="$d/two_src.dv" of="$d/tworuns.dv" bs=120000 skip=2 status=none
     out=$(python3 "$tool" --capture-dir "$d" --guess 2 --exhaustive "$d/tworuns.dv" 2>&1)
@@ -9142,7 +9578,7 @@ t_extract_chapter_range_seek() {
         "$d/p1.mp4" "$d/p2.mp4" "$d/p3.mp4" "$d/p4.mp4" || { echo "could not build the repeated-keyframe fixture"; return 1; }
     local -a keyed
     mapfile -t keyed < <(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags,data_hash \
-        -show_data_hash MD5 -of csv=p=0 "$d/repeat.mp4" | awk -F, '$2 ~ /K/')
+        -show_data_hash MD5 -of csv=p=0 "$d/repeat.mp4" | awk -F, '$2 ~ /K/ { print $1 "," $3 }')
     [[ ${keyed[1]##*,} == "${keyed[2]##*,}" ]] \
         || { echo "fixture: the keyframes at ${keyed[1]%%,*} and ${keyed[2]%%,*} are not identical"; return 1; }
     local gap; gap=$(awk -v a="${keyed[1]%%,*}" -v b="${keyed[2]%%,*}" 'BEGIN { printf "%.6f", b - a }')
@@ -9301,7 +9737,7 @@ t_audit_dv_conversion() {
     mkdir -p "$d/avi" "$d/dv" "$d/logs" "$d/empty"
 
     # A 30-frame NTSC AVI, and DVs derived from the same stream.
-    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -c copy "$d/avi/tape_a.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$d/avi/tape_a.avi" \
         || { echo "could not build the AVI fixture"; return 1; }
     cp "$d/ntsc.dv" "$d/dv/tape_a.dv"
     touch -r "$d/avi/tape_a.avi" "$d/dv/tape_a.dv"
@@ -9363,7 +9799,7 @@ t_audit_dv_conversion_logs() {
     local d; d=$(workdir dvauditlog ntsc.dv)
     local tool="$ROOT/dv/audit_dv_conversion.sh"
     mkdir -p "$d/avi" "$d/dv" "$d/logs"
-    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -c copy "$d/avi/hi8_19950622-19950715.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$d/avi/hi8_19950622-19950715.avi" \
         || { echo "could not build the AVI fixture"; return 1; }
     cp "$d/ntsc.dv" "$d/dv/hi8_19950622-19950715.dv"
     touch -r "$d/avi/hi8_19950622-19950715.avi" "$d/dv/hi8_19950622-19950715.dv"
@@ -9396,7 +9832,7 @@ t_audit_dv_conversion_pal() {
         -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' \
         -map 0:v -map 1:a -target pal-dv "$d/pal.dv" 2>/dev/null \
         || { echo "could not build a PAL DV fixture"; return 1; }
-    ffmpeg -hide_banner -v error -y -i "$d/pal.dv" -c copy "$d/avi/pal_tape.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/pal.dv" -r 25 -c copy "$d/avi/pal_tape.avi" \
         || { echo "could not wrap the PAL DV"; return 1; }
     cp "$d/pal.dv" "$d/dv/pal_tape.dv"
     touch -r "$d/avi/pal_tape.avi" "$d/dv/pal_tape.dv"
@@ -9419,7 +9855,7 @@ t_audit_dv_conversion_edges() {
     mkdir -p "$d/avi" "$d/dv" "$d/empty"
 
     local awkward='tape a & b — ünïcode'
-    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -c copy "$d/avi/${awkward}.avi" \
+    ffmpeg -hide_banner -v error -y -i "$d/ntsc.dv" -r 30000/1001 -c copy "$d/avi/${awkward}.avi" \
         || { echo "could not build an awkwardly named AVI"; return 1; }
     cp "$d/ntsc.dv" "$d/dv/${awkward}.dv"
     touch -r "$d/avi/${awkward}.avi" "$d/dv/${awkward}.dv"
@@ -9514,7 +9950,7 @@ t_batch_enhance_video_explicit_settings() {
         || { echo "Digital8 filename does not identify dv/CRF23/mask0: ${file##*/}"; return 1; }
     grep -qF 'Source:  digital8 (dv profile)' <<<"$out" \
         || { echo "Digital8 did not select the dv profile: $out"; return 1; }
-    grep -qF 'Light-moderate denoise, full deblock+dering. MiniDV/Digital8/DV AVI.' <<<"$out" \
+    grep -qF 'Light-moderate denoise. MiniDV/Digital8/DV AVI.' <<<"$out" \
         || { echo "Digital8 did not use the dv filter description: $out"; return 1; }
 
     # Explicit 2x, ~60 fps output. The fixture is 720x480, so 1440x960.
@@ -9528,11 +9964,11 @@ t_batch_enhance_video_explicit_settings() {
     [[ ${file##*/} == *_crf16_* ]] \
         || { echo "high filename does not identify CRF 16: ${file##*/}"; return 1; }
     dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-        -of csv=p=0:s=x "$file")
+        -of default=nw=1:nk=1 "$file" | paste -sd x -)
     [[ $dims == 1440x960 ]] \
         || { echo "--scale 2 should produce 1440x960, got $dims"; return 1; }
     fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
-        -of csv=p=0 "$file")
+        -of default=nw=1:nk=1 "$file")
     awk -F/ -v r="$fps" 'BEGIN { split(r, a, "/"); exit !(a[1] / a[2] > 50) }' \
         || { echo "--frame-rate 60 should be field-rate, got $fps"; return 1; }
 
@@ -9545,19 +9981,19 @@ t_batch_enhance_video_explicit_settings() {
     file=$(find "$d/native30" -maxdepth 1 -type f \( -name '*.mkv' -o -name '*.mp4' \) -print -quit)
     [[ -n $file ]] || { echo "native 30fps run produced no output"; return 1; }
     dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-        -of csv=p=0:s=x "$file")
+        -of default=nw=1:nk=1 "$file" | paste -sd x -)
     [[ $dims == 720x480 ]] \
         || { echo "--scale 1 must keep native dimensions, got $dims"; return 1; }
     fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
-        -of csv=p=0 "$file")
+        -of default=nw=1:nk=1 "$file")
     awk -F/ -v r="$fps" 'BEGIN { split(r, a, "/"); exit !(a[1] / a[2] < 40) }' \
         || { echo "--frame-rate 30 should be frame-rate output, got $fps"; return 1; }
 
     # The scale choices must produce different dimensions.
     [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=width \
-        -of csv=p=0 "$d/high"/*) != \
+        -of default=nw=1:nk=1 "$d/high"/*) != \
        $(ffprobe -v error -select_streams v:0 -show_entries stream=width \
-        -of csv=p=0 "$d/native30"/*) ]] \
+        -of default=nw=1:nk=1 "$d/native30"/*) ]] \
         || { echo "--scale 1 and --scale 2 produced the same dimensions"; return 1; }
 
     # --mask reaches the encoder: a bottom mask blacks out the last rows.
@@ -10462,8 +10898,10 @@ CASES
     # reports a shorter, unreliable duration before +genpts. A chapter inside
     # the repaired media but outside the raw reading must be ACCEPTED --
     # moving the check earlier would refuse legitimate files, and only a case
-    # inside that window can tell the two orderings apart.
-    cp -- "$FIXTURES/interlaced.mpg" "$d/window.mpg"
+    # inside that window can tell the two orderings apart. Two copies joined
+    # byte for byte, as VOBs of a title are, restart their timestamps: the raw
+    # reading covers one copy and the repaired media both.
+    cat -- "$FIXTURES/interlaced.mpg" "$FIXTURES/interlaced.mpg" >"$d/window.mpg"
     local raw_duration repaired_duration
     raw_duration=$(duration "$d/window.mpg")
     printf 'CHAPTER01=00:00:00.000\nCHAPTER01NAME=Start\n' >"$d/window_chapters.txt"
@@ -11614,7 +12052,7 @@ frame_marker_source() {  # frame_marker_source <path> [container args...]
 # NTSC MPEG-PS), so it is a parameter rather than a constant.
 frame_markers() {
     ffprobe -v error -f lavfi -i "movie=$1,signalstats" \
-        -show_entries frame_tags=lavfi.signalstats.YAVG -of csv=p=0 2>/dev/null | \
+        -show_entries frame_tags=lavfi.signalstats.YAVG -of default=nw=1:nk=1 2>/dev/null | \
         python3 -c '
 import sys
 step = int(sys.argv[1])
@@ -11766,7 +12204,7 @@ t_dvd_trim_seam_frame_exact() {
 
     # Timestamps advance, and the duration matches the frame count rather than
     # the padded piece arithmetic.
-    ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 \
+    ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of default=nw=1:nk=1 \
         "$d/work_trimmed.mpg" | awk '
             $1 != "N/A" { if (seen && $1 + 0 <= previous) { bad = 1 } previous = $1 + 0; seen = 1 }
             END { exit bad ? 1 : 0 }' \
@@ -11787,8 +12225,8 @@ t_dvd_trim_seam_frame_exact() {
     # here at 37.5 ms -- just over one video frame, which is why a strict
     # one-frame bound would fail on a correct trim.
     local vdur adur
-    vdur=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 "$d/work_trimmed.mpg")
-    adur=$(ffprobe -v error -select_streams a:0 -show_entries stream=duration -of csv=p=0 "$d/work_trimmed.mpg")
+    vdur=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration -of default=nw=1:nk=1 "$d/work_trimmed.mpg")
+    adur=$(ffprobe -v error -select_streams a:0 -show_entries stream=duration -of default=nw=1:nk=1 "$d/work_trimmed.mpg")
     awk -v v="$vdur" -v a="$adur" \
         'BEGIN { frame = 1001 / 30000; packet = 0.024
                  d = v - a; if (d < 0) d = -d
@@ -11851,7 +12289,7 @@ CASES
     # -z multiplies the source dimensions: the fixture is 320x240 side by side,
     # so 2x is 1280x480. Pinning a dimension keeps the zoom contract visible.
     [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-            -of csv=p=0 "$rendered") == '1280,480' ]] \
+            -of default=nw=1:nk=1 "$rendered" | paste -sd, -) == '1280,480' ]] \
         || { echo "-z 2 did not double the side-by-side dimensions"; return 1; }
 
     # A leading zero is still a whole number: Python's int() reads 08 as 8, and
@@ -11873,7 +12311,7 @@ CASES
     rendered=$(find "$d/run" -maxdepth 1 -name 'comparison_*.mp4' -print -quit)
     # 16x16 side by side is 32x16; at a factor of 8 that is 256x128.
     [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-            -of csv=p=0 "$rendered") == '256,128' ]] \
+            -of default=nw=1:nk=1 "$rendered" | paste -sd, -) == '256,128' ]] \
         || { echo "-z 08 was not applied as a factor of 8"; return 1; }
 
     # The factor is applied as a whole number and always was: int(ZOOM) used to
@@ -12809,9 +13247,12 @@ t_dvd_authoring_iso() {
     # file the run may have left behind.
     isoinfo -i "$iso" -x '/VIDEO_TS/VTS_01_1.VOB;1' >"$d/vts.vob" 2>/dev/null
     [[ -s $d/vts.vob ]] || { echo "could not extract the VOB from the ISO"; return 1; }
+    # One line per stream, its values joined by commas; CSV output would end
+    # a stream that has side data with an empty field.
     local streams; streams=$(ffprobe -v error \
         -show_entries stream=codec_name,width,height,sample_rate,channels,bit_rate \
-        -of csv=p=0 "$d/vts.vob")
+        -of default=nk=1 "$d/vts.vob" \
+        | awk '/^\[\/STREAM\]$/ { print row; row = ""; next } /^\[/ { next } { row = row == "" ? $0 : row "," $0 }')
     grep -q '^mpeg2video,720,480' <<<"$streams" \
         || { echo "video is not 720x480 MPEG-2: $streams"; return 1; }
     grep -q '^ac3,48000,2,192000$' <<<"$streams" \
@@ -13303,7 +13744,7 @@ t_timestamp_reset_detect_and_repair() {
     cat "$d/interlaced_long.mpg" "$d/interlaced.mpg" >"$d/reset.mpg"
     local packets reported
     packets=$(ffprobe -v error -select_streams v:0 -count_packets \
-        -show_entries stream=nb_read_packets -of csv=p=0 "$d/reset.mpg")
+        -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$d/reset.mpg")
     reported=$(duration "$d/reset.mpg")
     [[ $packets -eq 180 ]] \
         || { echo "fixture holds $packets video packets, expected 180"; return 1; }
@@ -13332,6 +13773,10 @@ t_timestamp_reset_detect_and_repair() {
         && { echo "a clean reference was rejected as reset"; return 1; }
     grep -q 'Timeline difference' <<<"$out" \
         || { echo "a clean reference did not reach alignment: $out"; return 1; }
+    # The frame distance uses the right input's rate, here raw DV, whose rate is
+    # its r_frame_rate: FFmpeg reports a raw DV stream's avg_frame_rate as 60000.
+    grep -qF 'frames at 29.970029970fps)' <<<"$out" \
+        || { echo "the frame distance did not use the DV's 29.97 fps: $(grep -F 'frames at' <<<"$out")"; return 1; }
 
     # 2. The repair is lossless, and preserves the archival file's mode and
     # DVD-derived modification time.
@@ -13357,9 +13802,9 @@ t_timestamp_reset_detect_and_repair() {
     # own one-second threshold, because small PTS reversals are normal with
     # reordered MPEG frames and are not what either tool is about.
     [[ $(ffprobe -v error -select_streams v:0 -count_packets \
-            -show_entries stream=nb_read_packets -of csv=p=0 "$d/reset.mpg") -eq 180 ]] \
+            -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$d/reset.mpg") -eq 180 ]] \
         || { echo "the repair lost or added packets"; return 1; }
-    ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 \
+    ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of default=nw=1:nk=1 \
         "$d/reset.mpg" | awk '
             $1 != "N/A" { current = $1 + 0
                 if (seen && current < previous - 1) { backward = 1 }
@@ -13386,7 +13831,8 @@ t_dvd_repair_timestamps() {
     cp -- "$FIXTURES/interlaced.mpg" "$d/disc.mpg"
     chmod 0640 "$d/disc.mpg"
     touch -d '2001-02-03 04:05:06' "$d/disc.mpg"
-    local before_v before_a before_vhash
+    local before_v before_a before_vhash before_mtime
+    before_mtime=$(stat -c '%Y' "$d/disc.mpg")
     before_v=$(vcodec "$d/disc.mpg"); before_a=$(astream "$d/disc.mpg")
     # The video packets themselves, not just the codec name: re-encoding to the
     # same codec leaves every codec string identical while changing every byte.
@@ -13414,7 +13860,7 @@ t_dvd_repair_timestamps() {
     # moment the repair happened to run.
     [[ $(stat -c '%a' "$d/disc.mpg") == 640 ]] \
         || failures+=("the repair changed the file's mode to $(stat -c '%a' "$d/disc.mpg")")
-    [[ $(stat -c '%Y' "$d/disc.mpg") == $(date -d '2001-02-03 04:05:06' +%s) ]] \
+    [[ $(stat -c '%Y' "$d/disc.mpg") == "$before_mtime" ]] \
         || failures+=("the repair did not preserve the original mtime")
     [[ -z $(find "$d" -name '.dvd_repair_timestamps_*' -print -quit) ]] \
         || failures+=("a successful repair left its temporary file behind")
@@ -13598,7 +14044,7 @@ t_dv_frame_count_integrity() {
     local conv="$ROOT/dv/avi_to_dv.sh" trim="$ROOT/dv/dv_trim.sh"
     local failures=() out rc
     # A DV-in-AVI source, which is what these tools are given in practice.
-    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -c copy "$d/src.avi" \
+    ffmpeg -v error -y -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy "$d/src.avi" \
         || { echo "could not build the DV AVI fixture"; return 1; }
     local src_frames; src_frames=$(frames "$d/src.avi")
     [[ $src_frames =~ ^[0-9]+$ ]] && (( src_frames > 4 )) \
@@ -13785,10 +14231,10 @@ open(sys.argv[2], 'wb').write(data)
 PY
     ffmpeg -v error -y -i "$d/marked.dv" \
         -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
-        -map 0:v:0 -map 1:a:0 -c:v copy -c:a pcm_s16le -ar 48000 -ac 2 -shortest \
+        -map 0:v:0 -map 1:a:0 -r 30000/1001 -c:v copy -c:a pcm_s16le -ar 48000 -ac 2 -shortest \
         "$d/src.avi" || { echo "could not build the DV2 AVI fixture"; return 1; }
     [[ $(ffprobe -v error -select_streams a -show_entries stream=codec_name \
-        -of csv=p=0 "$d/src.avi") == pcm_s16le ]] \
+        -of default=nw=1:nk=1 "$d/src.avi") == pcm_s16le ]] \
         || { echo "the AVI fixture has no separate PCM track"; return 1; }
 
     # The regression this guards against, shown on the fixture itself: if the
@@ -14264,6 +14710,48 @@ STUB
         || { echo "interrupted producer left a completed-looking output"; return 1; }
 }
 
+# A command that fails under set -e ends the sweep inside main(). Its EXIT
+# trap must still wait for the logging tee, so the log and the terminal have
+# the last message once the sweep returns, and the sweep must end with the
+# failed command's status.
+t_build_daily_distributions_failure_cleanup() {
+    local d="$TMPROOT/daily_sweep_failure"
+    local tools="$d/tools" input="$d/input" run_dir="$d/run" bin="$d/bin"
+    mkdir -p "$tools" "$d/lib" "$input/20200101" "$input/20200102" "$run_dir" "$bin"
+    cp -- "$ROOT/video_processing/build_daily_distributions.sh" "$tools/"
+    cp -- "$ROOT/lib/run_lib.sh" "$ROOT/lib/run_manifest.py" \
+        "$ROOT/lib/capture_grouping.sh" "$d/lib/"
+    : >"$input/20200101/dv.120000.avi"
+    : >"$input/20200102/dv.120000.avi"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$tools/create_daily_dv_distribution.sh"
+    chmod +x "$tools/create_daily_dv_distribution.sh"
+    # A stale STOP file makes the sweep log a message before it fails.
+    : >"$run_dir/STOP"
+    # Reading the second day's name fails.
+    local real_basename; real_basename=$(command -v basename)
+    cat >"$bin/basename" <<'STUB'
+#!/usr/bin/env bash
+[[ ${!#} == */20200102 ]] && exit 7
+exec "$REAL_BASENAME" "$@"
+STUB
+    chmod +x "$bin/basename"
+    # The transcript is a file, not a pipe, so the sweep's return does not
+    # wait for tee unless the sweep itself does.
+    local transcript="$d/transcript" rc
+    PATH="$bin:$PATH" REAL_BASENAME="$real_basename" timeout 60 \
+        "$tools/build_daily_distributions.sh" --kind dv --input-root "$input" \
+        --run-dir "$run_dir" --yes >"$transcript" 2>&1; rc=$?
+    local tee_left=false
+    pgrep -f -- "tee -a $run_dir/run.log" >/dev/null && tee_left=true
+    (( rc == 7 )) \
+        || { echo "the failed command did not end the sweep with its status 7 (exit $rc): $(cat "$transcript")"; return 1; }
+    [[ $tee_left == false ]] || { echo "the sweep returned before its log was complete"; return 1; }
+    grep -qF 'Removed stale STOP file from a previous run' "$run_dir/run.log" \
+        || { echo "the log lost the sweep's last message: $(cat "$run_dir/run.log")"; return 1; }
+    grep -qF 'Removed stale STOP file from a previous run' "$transcript" \
+        || { echo "the terminal lost the sweep's last message: $(cat "$transcript")"; return 1; }
+}
+
 # ------------------------------------------------ VHS enhancement contracts
 t_enhance_video_chapter_keyframes() {
     local d; d=$(workdir enhance_chapter_keys interlaced_long.mpg)
@@ -14293,9 +14781,13 @@ t_enhance_video_chapter_keyframes() {
     (( rc != 0 )) || { echo "missing chapter file was accepted"; return 1; }
     grep -qF 'Chapter keyframe file not found' <<< "$out" \
         || { echo "missing chapter file refusal was unclear: $out"; return 1; }
+}
 
-    # Preserve a source's legitimate short audio tail instead of imposing a
-    # universal 250 ms zero-gap assumption.
+# Preserve a source's legitimate short audio tail instead of imposing a
+# universal 250 ms zero-gap assumption.
+t_enhance_video_short_audio_tail() {
+    local d; d=$(workdir enhance_short_audio)
+    local out
     ffmpeg -v error -f lavfi -i 'testsrc2=size=160x120:rate=30:duration=2' \
         -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1.6' \
         -c:v mpeg4 -c:a aac "$d/short-audio.mp4" || return 1
@@ -14384,7 +14876,7 @@ t_batch_denoise_dvd_mpg() {
     # late here and ten frames late on a recorder that opens its audio early.
     local embedded lead
     lead=$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$source")
-    lead=$(awk -v fmt="$lead" -v v="$(ffprobe -v error -select_streams v:0 -show_entries stream=start_time -of csv=p=0 "$source")" 'BEGIN { printf "%.3f", v - fmt }')
+    lead=$(awk -v fmt="$lead" -v v="$(ffprobe -v error -select_streams v:0 -show_entries stream=start_time -of default=nw=1:nk=1 "$source")" 'BEGIN { printf "%.3f", v - fmt }')
     embedded=$(ffprobe -v error -show_entries chapter=start_time -of csv=p=0 "$output" | sed -n '2p')
     awk -v e="$embedded" -v s="$lead" 'BEGIN { d = e - (1.0 - s); if (d < 0) d = -d; exit !(d <= 0.0015) }' \
         || { echo "embedded chapter at ${embedded}s, expected $(awk -v s="$lead" 'BEGIN { printf "%.3f", 1.0 - s }')s (1.000 moved onto the output timeline)"; return 1; }
@@ -14445,7 +14937,7 @@ shift
 output_dir= verify_existing= run_dir= chapters=
 printf '%s\n' "$input $*" >>"$TEST_STUB_LOG"
 origin=$(ffprobe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp_time \
-    -read_intervals '%+#30' -of csv=p=0 "$input" | grep -m1 -E '^[0-9]')
+    -read_intervals '%+#30' -of default=nw=1:nk=1 "$input" | grep -m1 -E '^[0-9]')
 printf '  A/V start:  video %ss (first presented frame)\n' "$origin"
 while (($#)); do
     case $1 in
@@ -14537,7 +15029,7 @@ printf '%s\n' "$input $*" >>"$TEST_STUB_LOG"
 # The real tool reports where the source's first picture sits; the batch
 # checks the chaptered output's audio against it.
 origin=$(ffprobe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp_time \
-    -read_intervals '%+#30' -of csv=p=0 "$input" | grep -m1 -E '^[0-9]')
+    -read_intervals '%+#30' -of default=nw=1:nk=1 "$input" | grep -m1 -E '^[0-9]')
 printf '  A/V start:  video %ss (first presented frame)\n' "$origin"
 while (($#)); do
     case $1 in
@@ -14647,7 +15139,7 @@ t_batch_enhance_video_contracts() {
     [[ $(vcodec "$aac_output") == h264 && $(astream "$aac_output") == aac,2 ]] \
         || { echo "output streams are not H.264/AAC stereo"; return 1; }
     [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-        -of csv=p=0:s=x "$aac_output") == 720x480 ]] \
+        -of default=nw=1:nk=1 "$aac_output" | paste -sd x -) == 720x480 ]] \
         || { echo "--scale 1 did not retain native dimensions"; return 1; }
     grep -qF 'Full decode:   verified' <<<"$out" \
         || { echo "AAC run did not complete verification"; return 1; }
@@ -14739,6 +15231,8 @@ run_test 'compare_dv_frame_bytes: unequal lengths'      timeout                 
 run_test 'compare_reencode: window around a repair'   ffmpeg,ffprobe,mediainfo,python3,script,timeout t_compare_reencode_window
 run_test 'enhance_video: 40 ms audio shortfall rejected' ffmpeg,ffprobe           t_enhance_video_av_shortfall_rejected
 run_test 'enhance_video: audio aligned to the first frame' ffmpeg,ffprobe         t_enhance_video_audio_origin
+run_test 'enhance_video: test clip of early or late audio' ffmpeg,ffprobe        t_enhance_video_test_clip_audio_offset
+run_test 'profiles: every filter chain runs on this FFmpeg' ffmpeg           t_profile_chains_run
 run_test 'enhance_video: cancel removes unused run'     ffmpeg,ffprobe,script,timeout t_enhance_video_cancel_removes_run
 run_test 'batch_enhance_video: cancel removes unused run' ffmpeg,ffprobe,script,timeout t_batch_enhance_cancel_removes_run
 run_test 'examples/enhance_hi8_tape: fixed command'      timeout                  t_examples_enhance_hi8_tape_command
@@ -14794,13 +15288,18 @@ run_test 'sony by-day: timestamp links and conflicts'      exiftool,realpath,tim
 run_test 'daily DV: recursive grouping by recorded day' ffmpeg,ffprobe,python3,timeout t_daily_dv_recursive_grouping
 run_test 'daily DV: capture-script filenames' ffmpeg,ffprobe,python3,timeout t_daily_dv_capture_names
 run_test 'daily DV: encode and independent verification'    ffmpeg,ffprobe,python3,sha256sum,timeout t_daily_dv_encode_and_check
+run_test 'daily DV: every clip starts on a keyframe' ffmpeg,ffprobe,python3,timeout t_daily_dv_clip_keyframes
+run_test 'daily DV: a failed check cleans up after itself' ffmpeg,ffprobe,python3,timeout t_daily_dv_cleanup_after_failure
 run_test 'daily DV: audio comes from embedded DV frames'     ffmpeg,ffprobe,python3,timeout t_daily_dv_uses_embedded_audio
 run_test 'daily DV: layout agreement within a day' ffmpeg,ffprobe,python3,timeout t_daily_dv_layout_agreement
 run_test 'daily AVCHD: recursive grouping by recorded day' ffmpeg,ffprobe,python3,exiftool,timeout t_daily_avchd_recursive_grouping
 run_test 'daily AVCHD: encode and independent verification' ffmpeg,ffprobe,python3,sha256sum,timeout t_daily_avchd_encode_and_check
+run_test 'daily AVCHD: colour labelled, not converted' ffmpeg,ffprobe,python3,timeout t_daily_avchd_colour_labelled
 run_test 'daily sweep: plan, resume, and interrupted day' setsid,timeout t_build_daily_distributions
+run_test 'daily sweep: a failed command leaves the log whole' pgrep,timeout t_build_daily_distributions_failure_cleanup
 run_test 'batch enhancement: AAC, consent, and recovery' bc,ffmpeg,ffprobe,realpath,script,timeout t_batch_enhance_video_contracts
 run_test 'enhance_video: reviewed chapters force keyframes' ffmpeg,ffprobe,bc t_enhance_video_chapter_keyframes
+run_test 'enhance_video: a short source audio tail is kept' ffmpeg,ffprobe,bc t_enhance_video_short_audio_tail
 run_test 'DVD MPG batch: chaptered output and resume' MP4Box,ffmpeg,ffprobe,bc,python3,script,sha256sum,truncate t_batch_denoise_dvd_mpg
 run_test 'DVD MPG batch: defer encoding and verification failures' ffmpeg,ffprobe,python3,sha256sum t_batch_denoise_defers_verification_failures
 run_test 'DVD MPG batch: defer a chaptered output audio failure' MP4Box,ffmpeg,ffprobe,python3,sha256sum t_batch_denoise_defers_final_audio_failure
@@ -14829,6 +15328,7 @@ run_test 'daily chapters: recovery survives SIGKILL' MP4Box,ffmpeg,ffprobe,flock
 run_test 'daily chapters: an active session is not abandoned' MP4Box,ffmpeg,ffprobe,flock,pkill,python3,sha256sum,timeout t_daily_chapters_active_session_is_not_abandoned
 run_test 'daily chapters: parallel MP4/MKV recoveries' MP4Box,ffmpeg,ffprobe,flock,mkvpropedit,pkill,python3,sha256sum,timeout t_daily_chapters_parallel_container_recoveries
 run_test 'daily chapters: no recovery claimed before a session' MP4Box,ffmpeg,ffprobe,flock,python3,timeout t_daily_chapters_no_recovery_before_session
+run_test 'daily chapters: a failure in a live session keeps the recovery' MP4Box,ffmpeg,ffprobe,flock,python3,timeout t_daily_chapters_failure_in_live_session
 run_test 'batch tools ignore pending chapter recoveries' ffmpeg,ffprobe,python3,timeout,zenity t_recovery_artifacts_ignored_by_batch_tools
 run_test 'chapter viewer: deferred application suppresses prompt' ffprobe,python3,script,sha256sum,timeout t_viewer_defer_apply
 run_test 'daily chapters: compare, transfer, and refusals' MP4Box,ffmpeg,ffprobe,mkvpropedit,python3,sha256sum,timeout t_daily_chapters_copy_compare
@@ -14842,6 +15342,7 @@ run_test 'alignment json: labels and paths are data, not code' ffmpeg,ffprobe,py
 run_test 'dvd_transcode: bitrate advisory fires on both sides' awk,ffmpeg,ffprobe,timeout t_dvd_transcode_bitrate_advisory
 run_test 'dvd_transcode: defaults, profile cadence and conflicts' bc,ffmpeg,ffprobe,python3 t_dvd_transcode_profile_cadence
 run_test 'dvd_transcode: safe output publication' bc,cmp,ffmpeg,ffprobe,mkvmerge,python3,stat t_dvd_transcode_publication
+run_test 'dvd_transcode: test clip of early or late audio' ffmpeg,ffprobe     t_dvd_transcode_test_clip_audio_offset
 run_test 'dvd tools: audio aligned to the first frame' ffmpeg,ffprobe,python3     t_dvd_tools_audio_origin
 run_test 'DV frame counts survive conversion and trimming' ffmpeg,ffprobe,gawk,stat,timeout t_dv_frame_count_integrity
 run_test 'DV packets survive AVI extraction unchanged'  cmp,dd,ffmpeg,ffprobe,gawk,python3,sha256sum,stat,timeout t_dv_packets_survive_extraction
@@ -15694,7 +16195,10 @@ run_test 'capture quality: single-capture reports and log fallback' ffmpeg,ffpro
 # its audio peak to 0.5s, and the expected offset is an exact figure:
 # round(0.5 * 29.97) = 15 frames. The pair is then run both ways round, because
 # whichever capture peaks later is the one trimmed, and the two orders go
-# through different branches using FPS_A and FPS_B respectively.
+# through different branches using FPS_A and FPS_B respectively. vhs_quality.sh
+# and hi8_quality.sh each carry this code, so both run it. The captures are raw
+# DV, whose frame rate the tools must read as r_frame_rate: FFmpeg reports a raw
+# DV stream's avg_frame_rate as its 1/60000 time base.
 # ------------------------------------------------------------------------------
 t_capture_quality_paired_alignment() {
     local d; d=$(workdir capture_paired ntsc.dv)
@@ -15708,38 +16212,40 @@ t_capture_quality_paired_alignment() {
         -target ntsc-dv "$d/B/ntsc.dv" 2>/dev/null \
         || { echo "could not build the delayed-peak capture"; return 1; }
 
-    local tool="$ROOT/capture/QualityChecks/vhs_quality.sh"
-    local out session
+    local tool name out session artefact
+    for tool in capture/QualityChecks/vhs_quality.sh capture/QualityChecks/hi8_quality.sh; do
+        name=${tool##*/}
+        # B peaks later, so B is the one trimmed; this branch converts with FPS_B.
+        # Two-capture mode writes its output directory into the CURRENT directory,
+        # not beside the captures the way single-capture mode does. Run from $d so
+        # the results land in the test's own workdir instead of wherever the suite
+        # happens to have been started.
+        out=$( cd "$d" && timeout 600 "$ROOT/$tool" --no-histogram "$d/A" "$d/B" \
+            </dev/null 2>&1 ) \
+            || { echo "$name: the paired run failed: $(tail -3 <<<"$out")"; return 1; }
+        grep -qE 'Peak A: 0\.0s' <<<"$out" \
+            || failures+=("$name: capture A's peak was not found at the start")
+        grep -qE 'Peak B: 0\.5s' <<<"$out" \
+            || failures+=("$name: capture B's peak was not found at 0.5s")
+        grep -qE 'B log will be trimmed by 15 frames' <<<"$out" \
+            || failures+=("$name: expected a 15-frame trim of B; got: $(grep -i 'trimmed by' <<<"$out" | head -1)")
 
-    # B peaks later, so B is the one trimmed; this branch converts with FPS_B.
-    # Two-capture mode writes its output directory into the CURRENT directory,
-    # not beside the captures the way single-capture mode does. Run from $d so
-    # the results land in the test's own workdir instead of wherever the suite
-    # happens to have been started.
-    out=$( cd "$d" && timeout 600 "$tool" --no-histogram "$d/A" "$d/B" \
-        </dev/null 2>&1 ) \
-        || { echo "the paired run failed: $(tail -3 <<<"$out")"; return 1; }
-    grep -qE 'Peak A: 0\.0s' <<<"$out" \
-        || failures+=("capture A's peak was not found at the start")
-    grep -qE 'Peak B: 0\.5s' <<<"$out" \
-        || failures+=("capture B's peak was not found at 0.5s")
-    grep -qE 'B log will be trimmed by 15 frames' <<<"$out" \
-        || failures+=("expected a 15-frame trim of B; got: $(grep -i 'trimmed by' <<<"$out" | head -1)")
+        session=$(sed -n 's/^Report *: //p' <<<"$out" | tail -1); session=${session%/report.txt}
+        [[ -n $session ]] || { echo "$name: the paired run produced no output directory"; return 1; }
+        # hi8_quality.sh names its output directory relative to where it ran.
+        [[ $session == /* ]] || session=$d/$session
+        for artefact in a_aligned.log b_aligned.log paired_frames.txt; do
+            [[ -s "$session/$artefact" ]] \
+                || failures+=("$name: paired artefact $artefact is missing or empty")
+        done
 
-    session=$(sed -n 's/^Report *: //p' <<<"$out" | tail -1); session=${session%/report.txt}
-    [[ -n $session ]] || { echo "the paired run produced no output directory"; return 1; }
-    local artefact
-    for artefact in a_aligned.log b_aligned.log paired_frames.txt; do
-        [[ -s "$session/$artefact" ]] \
-            || failures+=("paired artefact $artefact is missing or empty")
+        # Swapped, the delayed capture is now A; this branch converts with FPS_A.
+        out=$( cd "$d" && timeout 600 "$ROOT/$tool" --no-histogram "$d/B" "$d/A" \
+            </dev/null 2>&1 ) \
+            || { echo "$name: the swapped paired run failed: $(tail -3 <<<"$out")"; return 1; }
+        grep -qE 'A log will be trimmed by 15 frames' <<<"$out" \
+            || failures+=("$name: swapping the pair did not trim A by 15 frames; got: $(grep -i 'trimmed by' <<<"$out" | head -1)")
     done
-
-    # Swapped, the delayed capture is now A; this branch converts with FPS_A.
-    out=$( cd "$d" && timeout 600 "$tool" --no-histogram "$d/B" "$d/A" \
-        </dev/null 2>&1 ) \
-        || { echo "the swapped paired run failed: $(tail -3 <<<"$out")"; return 1; }
-    grep -qE 'A log will be trimmed by 15 frames' <<<"$out" \
-        || failures+=("swapping the pair did not trim A by 15 frames; got: $(grep -i 'trimmed by' <<<"$out" | head -1)")
 
     ((${#failures[@]} == 0)) || { printf '%s\n' "${failures[@]}"; return 1; }
 }
@@ -15794,12 +16300,425 @@ PY
 
     local day="$d/20200101"
     mkdir "$day"
-    ffmpeg -v error -i "$FIXTURES/ntsc.dv" -c copy "$day/dv.20200101-120000.avi" || return 1
+    ffmpeg -v error -i "$FIXTURES/ntsc.dv" -r 30000/1001 -c copy "$day/dv.20200101-120000.avi" || return 1
     VIDEO_PRESERVATION_ROOT="$d/plan-only" "$ROOT/video_processing/create_daily_dv_distribution.sh" \
         --dry-run "$day" >/dev/null 2>&1 || return 1
     [[ ! -e $d/plan-only ]] || { echo 'a plan created durable storage'; return 1; }
 }
 run_test 'storage: batch ownership, resume, scratch, and read-only plan' ffmpeg,ffprobe,python3 t_run_layout_batch_contract
+
+# ---------------------------------------------------------- test environment
+# tests/setup_env.sh makes and updates .venv. It runs here from a scratch copy
+# of the repository with a stand-in python3, so nothing is downloaded and the
+# real .venv is never touched.
+se_fake_python() {  # se_fake_python <path>: the stand-in, also .venv/bin/python
+    cat >"$1" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s %s\n' "$0" "${*//$'\n'/ }" >>"$SE_LOG"  # one line a call
+cfg=$(dirname -- "$0")/../pyvenv.cfg
+if [[ -f $cfg ]]; then
+    version=$(sed -n 's/^version = \([0-9]*\.[0-9]*\).*/\1/p' "$cfg")
+else
+    version=${SE_VERSION:-3.14}
+fi
+case "$1 ${2-}" in
+    "-c "*realpath*)
+        # The installation: a .venv's records the one it was made from.
+        if [[ -f $cfg ]]; then
+            sed -n 's/^base-prefix = //p' "$cfg"
+        else
+            printf '%s\n' "${SE_INSTALLATION:-/usr}"
+        fi
+        exit 0
+        ;;
+    "-c "*base_prefix*)
+        printf '%s\n' "$0"
+        exit 0
+        ;;
+    "-c "*find_spec*)
+        [[ -z ${SE_MISSING-} ]] || printf '%s\n' $SE_MISSING
+        exit 0
+        ;;
+    "-c "*)
+        printf '%s\n' "$version"
+        exit 0
+        ;;
+    "- "*)
+        cat >/dev/null
+        [[ -z ${SE_CHECK_FAIL-} ]] || exit 1
+        printf "[OK]   numpy 2.3.5, the tools' own, from /usr/lib/python3/dist-packages\n[OK]   chromium 161.0 starts\n"
+        exit 0
+        ;;
+    "-m venv")
+        [[ -z ${SE_VENV_FAIL-} ]] || exit 1
+        dir=${*: -1}
+        mkdir -p -- "$dir/bin"
+        printf 'home = /usr/bin\nversion = %s.4\nbase-prefix = %s\n' "$version" "${SE_INSTALLATION:-/usr}" \
+            >"$dir/pyvenv.cfg"
+        [[ $* != *--system-site-packages* ]] \
+            || printf 'include-system-site-packages = true\n' >>"$dir/pyvenv.cfg"
+        ln -s -- "$SE_PYTHON" "$dir/bin/python"
+        exit 0
+        ;;
+    "-m pip")
+        if [[ ${*: -1} == pip ]]; then
+            [[ -z ${SE_PIP_SELF_FAIL-} ]] || exit 1
+        else
+            [[ -z ${SE_PIP_FAIL-} ]] || exit 1
+        fi
+        exit 0
+        ;;
+    "-m playwright")
+        [[ -z ${SE_PLAYWRIGHT_FAIL-} ]] || exit 1
+        exit 0
+        ;;
+esac
+exit 99
+FAKE
+    chmod 755 "$1"
+}
+se_setup() {  # se_setup <dir>: the stand-in, and a copy in "<dir>/repo copy & ü"
+    export SE_BIN="$1/fake bin" SE_LOG="$1/python.log" SE_VERSION=3.14
+    export SE_PYTHON="$SE_BIN/python3"
+    mkdir -p -- "$SE_BIN" "$1/repo copy & ü/tests"
+    se_fake_python "$SE_PYTHON"
+    cp -- "$ROOT/tests/setup_env.sh" "$1/repo copy & ü/tests/"
+    cp -- "$ROOT/requirements-dev.txt" "$1/repo copy & ü/"
+}
+# se_run <repo> [answers]: runs the copy's setup_env.sh with the stand-in first
+# on PATH, after $SE_FIRST when set, typing the answers into a terminal when
+# there are any. Sets out, rc.
+se_run() {
+    local repo=$1 answers=${2-}
+    : >"$SE_LOG"
+    if [[ -n $answers ]]; then
+        out=$(printf '%b' "$answers" | PATH="${SE_FIRST:+$SE_FIRST:}$SE_BIN:$PATH" SHELL=/bin/bash timeout 60 \
+            script -qec "$(printf '%q' "$repo/tests/setup_env.sh")" /dev/null 2>&1); rc=$?
+        out=${out//$'\r'/}
+    else
+        out=$(PATH="${SE_FIRST:+$SE_FIRST:}$SE_BIN:$PATH" timeout 60 "$repo/tests/setup_env.sh" </dev/null 2>&1); rc=$?
+    fi
+    return 0
+}
+se_calls() {  # se_calls <repo>: the stand-in's calls, short names, version checks left out
+    sed "s|^$SE_PYTHON |python3 |; s|^$1/.venv/bin/python |venv-python |" "$SE_LOG" | grep -vF -- ' -c '
+}
+# se_stale_venv <repo> [version]: a .venv made by Python 3.10, or by this one
+# without python3's own packages, with a marker
+se_stale_venv() {
+    rm -rf -- "$1/.venv"
+    mkdir -p -- "$1/.venv/bin"
+    printf 'home = /usr/bin\nversion = %s\ninclude-system-site-packages = false\n' \
+        "${2:-3.10.12}" >"$1/.venv/pyvenv.cfg"
+    printf 'keep\n' >"$1/.venv/marker"
+    ln -s -- "$SE_PYTHON" "$1/.venv/bin/python"
+}
+
+t_setup_env_new_and_update() {
+    local d; d=$(workdir setup_env_new)
+    se_setup "$d"
+    local repo out rc expected
+    repo=$(cd -- "$d/repo copy & ü" && pwd -P)
+    se_run "$repo"
+    (( rc == 0 )) || { echo "a new .venv: exit $rc: $out"; return 1; }
+    [[ $(tail -n 1 <<<"$out") == 'Verdict: .venv is ready, with Python 3.14 and the versions above.' ]] \
+        || { echo "a new .venv: the verdict is not last: $out"; return 1; }
+    expected="python3 -m venv --system-site-packages -- $repo/.venv
+venv-python -m pip install --disable-pip-version-check --upgrade pip
+venv-python -m pip install --disable-pip-version-check --upgrade --upgrade-strategy eager -r $repo/requirements-dev.txt
+venv-python -m playwright install chromium
+venv-python - $repo/requirements-dev.txt"
+    [[ $(se_calls "$repo") == "$expected" ]] \
+        || { printf 'a new .venv: expected these calls:\n%s\ngot:\n%s\n' "$expected" "$(se_calls "$repo")"; return 1; }
+    grep -qF '[OK]   chromium 161.0 starts' <<<"$out" || { echo "the check's own lines are not shown: $out"; return 1; }
+    # Run again: the same .venv is updated, with no question.
+    se_run "$repo"
+    (( rc == 0 )) && [[ $out != *'[y/n]'* ]] || { echo "an existing .venv: exit $rc: $out"; return 1; }
+    [[ $(se_calls "$repo") == "${expected#*$'\n'}" ]] \
+        || { printf 'an existing .venv: expected the updates alone, got:\n%s\n' "$(se_calls "$repo")"; return 1; }
+}
+# An active environment's python3, whose packages are not the tools': it says
+# its base Python is the stand-in, or a Python that is gone.
+t_setup_env_active_environment() {
+    local d; d=$(workdir setup_env_active)
+    se_setup "$d"
+    local repo out rc active="$d/active env/bin" expected
+    repo=$(cd -- "$d/repo copy & ü" && pwd -P)
+    mkdir -p -- "$active"
+    cat >"$active/python3" <<'ACTIVE'
+#!/usr/bin/env bash
+printf '%s %s\n' "$0" "${*//$'\n'/ }" >>"$SE_LOG"
+case "$1 ${2-}" in
+    "-c "*base_prefix*) printf '%s\n' "${SE_ACTIVE_BASE:-$SE_PYTHON}" ;;
+    "-c "*find_spec*) printf 'python3-numpy\npython3-opencv\npython3-pil\n' ;;
+    "-c "*) printf '3.14\n' ;;
+    *) exit 99 ;;
+esac
+ACTIVE
+    chmod 755 "$active/python3"
+    SE_FIRST=$active se_run "$repo"
+    (( rc == 0 )) && [[ $out == *'using the Python it was made from'* && $out == *'is ready'* ]] \
+        || { echo "an active environment: expected its base Python used: exit $rc: $out"; return 1; }
+    expected="python3 -m venv --system-site-packages -- $repo/.venv"
+    if [[ $(se_calls "$repo" | head -n 1) != "$expected" ]] || grep -qF -- "$active/python3 -m" "$SE_LOG"; then
+        printf 'an active environment: expected .venv made by the base Python, got:\n%s\n' "$(<"$SE_LOG")"
+        return 1
+    fi
+    rm -rf -- "$repo/.venv"
+    SE_ACTIVE_BASE="$d/no such python" SE_FIRST=$active se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'which is gone'* && ! -e $repo/.venv ]] \
+        || { echo "an active environment whose base is gone: expected exit 1 and no .venv: exit $rc: $out"; return 1; }
+}
+t_setup_env_other_python() {
+    local d; d=$(workdir setup_env_stale)
+    se_setup "$d"
+    local repo out rc
+    repo=$(cd -- "$d/repo copy & ü" && pwd -P)
+    se_stale_venv "$repo"
+    se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'made by Python 3.10, and python3 is now 3.14'* && $out == *'in a terminal'* \
+        && -f $repo/.venv/marker ]] || { echo "no terminal: expected exit 1, why, and .venv kept: exit $rc: $out"; return 1; }
+    se_run "$repo" 'n\n'
+    (( rc == 1 )) && [[ $out == *'nothing was changed'* && -f $repo/.venv/marker ]] \
+        || { echo "answer n: expected exit 1 and .venv kept: exit $rc: $out"; return 1; }
+    se_run "$repo" 'yes\ny\n'
+    (( rc == 0 )) && [[ $out == *'Please answer y or n.'* && ! -e $repo/.venv/marker \
+        && $(<"$repo/.venv/pyvenv.cfg") == *'version = 3.14'* ]] \
+        || { echo "answer yes, then y: expected the question again, then a new .venv: exit $rc: $out"; return 1; }
+    se_stale_venv "$repo"
+    rm -f -- "$repo/.venv/bin/python"
+    se_run "$repo" 'y\n'
+    (( rc == 0 )) && [[ $out == *'no longer runs'* && ! -e $repo/.venv/marker ]] \
+        || { echo "its Python gone, answer y: expected a new .venv: exit $rc: $out"; return 1; }
+    se_stale_venv "$repo" 3.14.4
+    printf 'base-prefix = /usr\n' >>"$repo/.venv/pyvenv.cfg"
+    se_run "$repo" 'y\n'
+    (( rc == 0 )) && [[ $out == *"cannot see python3's own packages"* && ! -e $repo/.venv/marker \
+        && $(<"$repo/.venv/pyvenv.cfg") == *'include-system-site-packages = true'* ]] \
+        || { echo "blind to python3's packages, answer y: expected a new .venv: exit $rc: $out"; return 1; }
+    # Made by another installation of the same version: its packages are not python3's.
+    printf 'keep\n' >"$repo/.venv/marker"
+    SE_INSTALLATION=/opt/other-python se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'made from the Python in /usr, and python3 is the one in /opt/other-python'* \
+        && -f $repo/.venv/marker ]] \
+        || { echo "another installation, no terminal: expected exit 1, why, and .venv kept: exit $rc: $out"; return 1; }
+    SE_INSTALLATION=/opt/other-python se_run "$repo" 'y\n'
+    (( rc == 0 )) && [[ ! -e $repo/.venv/marker && $(<"$repo/.venv/pyvenv.cfg") == *'base-prefix = /opt/other-python'* ]] \
+        || { echo "another installation, answer y: expected .venv made again from it: exit $rc: $out"; return 1; }
+}
+t_setup_env_leaves_other_things_alone() {
+    local d; d=$(workdir setup_env_other)
+    se_setup "$d"
+    local repo out rc
+    repo=$(cd -- "$d/repo copy & ü" && pwd -P)
+    mkdir -p -- "$d/elsewhere"
+    printf 'keep\n' >"$d/elsewhere/marker"
+    ln -s -- "$d/elsewhere" "$repo/.venv"
+    se_run "$repo" 'y\n'
+    (( rc == 1 )) && [[ $out == *'is a link'* && -L $repo/.venv && -f $d/elsewhere/marker ]] \
+        || { echo "a link at .venv: expected exit 1 and nothing changed: exit $rc: $out"; return 1; }
+    rm -f -- "$repo/.venv"
+    mkdir -- "$repo/.venv"
+    printf 'keep\n' >"$repo/.venv/marker"
+    se_run "$repo" 'y\n'
+    (( rc == 1 )) && [[ $out == *'not a Python environment'* && -f $repo/.venv/marker ]] \
+        || { echo "a folder without pyvenv.cfg: expected exit 1 and nothing changed: exit $rc: $out"; return 1; }
+}
+t_setup_env_failures() {
+    local d; d=$(workdir setup_env_failures)
+    se_setup "$d"
+    local repo out rc step expect
+    repo=$(cd -- "$d/repo copy & ü" && pwd -P)
+    SE_VERSION=3.9 se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'need Python 3.10 or later'* && ! -e $repo/.venv ]] \
+        || { echo "python3 3.9: expected exit 1 and no .venv: exit $rc: $out"; return 1; }
+    SE_MISSING='python3-opencv python3-pil' se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'sudo apt install python3-opencv python3-pil'* && ! -e $repo/.venv ]] \
+        || { echo "OpenCV and Pillow missing: expected exit 1 naming both, and no .venv: exit $rc: $out"; return 1; }
+    SE_VENV_FAIL=1 se_run "$repo"
+    (( rc == 1 )) && [[ $out == *'sudo apt install python3-venv'* ]] \
+        || { echo "venv fails: expected exit 1 naming python3-venv: exit $rc: $out"; return 1; }
+    for step in 'SE_PIP_SELF_FAIL|pip could not update itself' \
+                'SE_PIP_FAIL|pip could not install requirements-dev.txt' \
+                'SE_PLAYWRIGHT_FAIL|Playwright could not download Chromium' \
+                'SE_CHECK_FAIL|The environment check failed'; do
+        expect=${step#*|}
+        export "${step%%|*}=1"
+        se_run "$repo"
+        unset "${step%%|*}"
+        (( rc == 1 )) && [[ $out == *"$expect"* && $out != *'is ready'* ]] \
+            || { echo "${step%%|*}: expected exit 1, '$expect', no ready verdict: exit $rc: $out"; return 1; }
+    done
+}
+
+# install_gpac.sh runs here sourced, with its prefix and link moved into a
+# scratch folder and stand-ins for git, make, sudo, cc and pkg-config, so
+# nothing is fetched, built or installed for real.
+ig_setup() {  # ig_setup <dir>: the stand-ins, in "<dir>/fake bin"
+    export IG_BIN="$1/fake bin" IG_LOG="$1/calls.log" IG_LINKDIR="$1/local bin"
+    export IG_PREFIX="$1/opt & ü/gpac-26.07.0" IG_LINK="$1/local bin/MP4Box"
+    export IG_COMMIT=a07cbfff238a331233e11e916f9fb185d5da8604
+    mkdir -p -- "$IG_BIN" "$IG_LINKDIR"
+    cat >"$IG_BIN/git" <<'FAKE'
+#!/usr/bin/env bash
+printf 'git %s\n' "$*" >>"$IG_LOG"
+case " $* " in
+    *' clone '*)
+        dir=${*: -1}
+        mkdir -p -- "$dir"
+        printf '#!/bin/sh\nexit 0\n' >"$dir/configure"
+        chmod 755 "$dir/configure"
+        ;;
+    *' rev-parse '*) printf '%s\n' "$IG_COMMIT" ;;
+esac
+FAKE
+    cat >"$IG_BIN/make" <<'FAKE'
+#!/usr/bin/env bash
+printf 'make %s\n' "$*" >>"$IG_LOG"
+dest=''
+for arg; do [[ $arg != DESTDIR=* ]] || dest=${arg#DESTDIR=}; done
+if [[ -n $dest ]]; then
+    mkdir -p -- "$dest$IG_PREFIX/bin"
+    printf '#!/bin/sh\necho "MP4Box - GPAC version 26.07-rev0-ga07cbfff-master"\n' >"$dest$IG_PREFIX/bin/MP4Box"
+    chmod 755 "$dest$IG_PREFIX/bin/MP4Box"
+fi
+FAKE
+    cat >"$IG_BIN/sudo" <<'FAKE'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >>"$IG_LOG"
+[[ ${1-} != -- ]] || shift
+exec "$@"
+FAKE
+    printf '#!/bin/sh\nexit 0\n' >"$IG_BIN/cc"
+    # shellcheck disable=SC2016 # the stand-in's own variable
+    printf '#!/bin/sh\n[ -z "$IG_NO_ZLIB" ]\n' >"$IG_BIN/pkg-config"
+    chmod 755 "$IG_BIN"/*
+}
+# ig_run: install_gpac.sh's main with the scratch prefix and link, after
+# $IG_FIRST on PATH when set. Sets out, rc.
+ig_run() {
+    : >"$IG_LOG"
+    # shellcheck disable=SC2016 # expanded by the inner bash
+    out=$(PATH="${IG_FIRST:+$IG_FIRST:}$IG_LINKDIR:$IG_BIN:$PATH" timeout 60 bash -c \
+        'source "$1" && PREFIX=$2 && LINK=$3 && main' _ "$ROOT/install_gpac.sh" "$IG_PREFIX" "$IG_LINK" \
+        </dev/null 2>&1); rc=$?
+    return 0
+}
+
+t_install_gpac_builds_and_links() {
+    local d; d=$(workdir install_gpac)
+    ig_setup "$d"
+    local out rc
+    ig_run
+    (( rc == 0 )) && [[ $(tail -n 1 <<<"$out") == *'the tools find it as'* && -L $IG_LINK \
+        && $(readlink -- "$IG_LINK") == "$IG_PREFIX/bin/MP4Box" && -x $IG_PREFIX/bin/MP4Box ]] \
+        || { echo "a first install: expected the link to the prefix and the verdict last: exit $rc: $out"; return 1; }
+    if ! grep -qF -- '--branch v26.07.0' "$IG_LOG" || ! grep -qE '^sudo -- cp ' "$IG_LOG" \
+        || grep -qE '^sudo -- (git|make|\./configure)' "$IG_LOG"; then
+        printf 'a first install: expected v26.07.0 built as the user and copied by sudo, got:\n%s\n' "$(<"$IG_LOG")"
+        return 1
+    fi
+    ig_run
+    if ! { (( rc == 0 )) && [[ $out == *'installed already'* ]]; } || grep -q '^git ' "$IG_LOG"; then
+        echo "run again: expected nothing fetched or built: exit $rc: $out"
+        return 1
+    fi
+    IG_FIRST="$d/apt bin"
+    mkdir -p -- "$IG_FIRST"
+    printf '#!/bin/sh\necho "MP4Box - GPAC version 2.2.1"\n' >"$IG_FIRST/MP4Box"
+    chmod 755 "$IG_FIRST/MP4Box"
+    ig_run
+    IG_FIRST=''
+    (( rc == 1 )) && [[ $out == *"The tools find $d/apt bin/MP4Box"* && $out == *'do not find it first'* ]] \
+        || { echo "another MP4Box first on PATH: expected exit 1 naming it: exit $rc: $out"; return 1; }
+    rm -rf -- "${IG_PREFIX%/*}" "$IG_LINK"
+    IG_COMMIT=0000000000000000000000000000000000000000 ig_run
+    (( rc == 1 )) && [[ $out == *'nothing was built'* && ! -e $IG_PREFIX && ! -L $IG_LINK ]] \
+        || { echo "a tag naming another commit: expected exit 1 and nothing installed: exit $rc: $out"; return 1; }
+}
+t_install_gpac_leaves_other_things_alone() {
+    local d; d=$(workdir install_gpac_other)
+    ig_setup "$d"
+    local out rc
+    printf 'keep\n' >"$IG_LINK"
+    ig_run
+    if ! { (( rc == 1 )) && [[ $out == *'left alone'* && $(<"$IG_LINK") == keep ]]; } || grep -q '^git ' "$IG_LOG"; then
+        echo "an MP4Box it did not make: expected exit 1 and it kept: exit $rc: $out"
+        return 1
+    fi
+    rm -f -- "$IG_LINK"
+    mkdir -p -- "$IG_PREFIX"
+    ig_run
+    if ! { (( rc == 1 )) && [[ $out == *'Remove it'* && -d $IG_PREFIX ]]; } || grep -q '^git ' "$IG_LOG"; then
+        echo "a prefix without a working MP4Box: expected exit 1 and it kept: exit $rc: $out"
+        return 1
+    fi
+    # Its MP4Box names the release but fails: it is not working either.
+    mkdir -p -- "$IG_PREFIX/bin"
+    printf '#!/bin/sh\necho "MP4Box - GPAC version 26.07-rev0-ga07cbfff-master"\nexit 42\n' >"$IG_PREFIX/bin/MP4Box"
+    chmod 755 "$IG_PREFIX/bin/MP4Box"
+    ig_run
+    if ! { (( rc == 1 )) && [[ $out == *'Remove it'* && ! -e $IG_LINK ]]; } \
+        || grep -q '^git ' "$IG_LOG"; then
+        echo "an MP4Box that names the release but fails: expected exit 1 and it kept: exit $rc: $out"
+        return 1
+    fi
+    rm -rf -- "${IG_PREFIX%/*}"
+    IG_NO_ZLIB=1 ig_run
+    if ! { (( rc == 1 )) && [[ $out == *"zlib's headers"*'sudo apt install build-essential pkg-config git zlib1g-dev'* ]]; } \
+        || grep -q '^git ' "$IG_LOG"; then
+        echo "no zlib headers: expected exit 1 naming the packages: exit $rc: $out"
+        return 1
+    fi
+}
+
+# tests/lib/python_env.sh puts .venv/bin first on PATH for the runners, unless
+# python3 already is .venv's or .venv has no Python that runs.
+t_python_env_puts_venv_first() {
+    local d; d=$(workdir python_env)
+    local root="$d/repo & ü" lib="$ROOT/tests/lib/python_env.sh" out rc
+    # shellcheck disable=SC2016 # expanded by the inner bash
+    local probe='before=$PATH; source "$1"; use_repo_venv "$2"
+        [[ $PATH == "$before" ]] && printf "same " || printf "%s " "$(command -v python3)"
+        printf "%s\n" "${VIRTUAL_ENV-unset}"'
+    mkdir -p -- "$root/.venv/bin" "$root/tests/lib"
+    printf '#!/bin/sh\nexit 0\n' >"$root/.venv/bin/python3"
+    chmod 755 "$root/.venv/bin/python3"
+    out=$(cd / && env -u VIRTUAL_ENV bash -c "$probe" _ "$lib" "$root")
+    [[ $out == "$root/.venv/bin/python3 $root/.venv" ]] \
+        || { echo "a .venv: expected its python3 first and VIRTUAL_ENV set, got: $out"; return 1; }
+    out=$(env -u VIRTUAL_ENV PATH="$root/.venv/bin:$PATH" bash -c "$probe" _ "$lib" "$root")
+    [[ $out == 'same unset' ]] || { echo "python3 already .venv's: expected no change, got: $out"; return 1; }
+    rm -f -- "$root/.venv/bin/python3"
+    ln -s -- "$d/no such python" "$root/.venv/bin/python3"
+    out=$(env -u VIRTUAL_ENV bash -c "$probe" _ "$lib" "$root")
+    [[ $out == 'same unset' ]] || { echo "its Python gone: expected no change, got: $out"; return 1; }
+    rm -rf -- "$root/.venv"
+    out=$(env -u VIRTUAL_ENV bash -c "$probe" _ "$lib" "$root")
+    [[ $out == 'same unset' ]] || { echo "no .venv: expected no change, got: $out"; return 1; }
+
+    # A runner uses it: run_python_tests.sh asks .venv's python3 for pytest.
+    mkdir -p -- "$root/.venv/bin"
+    # shellcheck disable=SC2016 # the stub's own variables
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$VENV_PYTHON_LOG"\nexit 1\n' >"$root/.venv/bin/python3"
+    chmod 755 "$root/.venv/bin/python3"
+    cp -- "$ROOT/tests/run_python_tests.sh" "$root/tests/"
+    cp -- "$ROOT/tests/lib/python_env.sh" "$ROOT/tests/lib/pass_records.sh" "$root/tests/lib/"
+    out=$(cd / && env -u VIRTUAL_ENV VENV_PYTHON_LOG="$d/venv-python.log" "$root/tests/run_python_tests.sh" 2>&1); rc=$?
+    if ! { (( rc == 0 )) && [[ $out == *'pytest is not installed'*'tests/setup_env.sh'* ]] \
+        && grep -qF 'import pytest' "$d/venv-python.log"; }; then
+        echo "run_python_tests.sh did not ask .venv's python3 for pytest: exit $rc: $out"
+        return 1
+    fi
+}
+run_test 'setup_env: makes .venv, updates pip and the test tools, checks Chromium' timeout t_setup_env_new_and_update
+run_test 'setup_env: an unsuitable .venv is made again only on y' script,timeout t_setup_env_other_python
+run_test "setup_env: an active environment's python3 leads to its base Python" timeout t_setup_env_active_environment
+run_test 'setup_env: a link or a folder that is no environment is left alone' script,timeout t_setup_env_leaves_other_things_alone
+run_test 'setup_env: each failing step stops it without a ready verdict' timeout t_setup_env_failures
+run_test 'python_env: runners put .venv first unless python3 already is it' env t_python_env_puts_venv_first
+run_test 'install_gpac: builds the named release as the user, links it once' timeout t_install_gpac_builds_and_links
+run_test 'install_gpac: an MP4Box or prefix it did not make is left alone' timeout t_install_gpac_leaves_other_things_alone
 
 # Local suites run last, after everything that ships with the repository, so a
 # failure in one is never mistaken for a failure of the portable suite. Each is

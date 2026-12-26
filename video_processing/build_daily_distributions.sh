@@ -364,7 +364,11 @@ fi
 # one producer run each; this one records the sweep itself — the plan, the
 # skips, the order, and the summary — which is what scrolls out of reach or
 # dies with the terminal on a multi-hour run.
-local tee_pid=""
+#
+# cleanup_tee reads tee_pid, so it is a global. When set -e ends the script
+# inside a function, bash leaves the function, and its locals, before it runs
+# the EXIT trap; only an explicit exit runs the trap with them still in scope.
+declare -g tee_pid=""
 if $assume_yes; then
     # The terminal sends SIGINT/SIGTERM to the whole foreground process group,
     # including this logging process. Keep it alive long enough to drain the

@@ -63,8 +63,8 @@ FFPROBE=$(dirname "$FFMPEG")/ffprobe
 [[ -x "$FFPROBE" ]] || die "matching ffprobe not found: $FFPROBE"
 "$FFMPEG" -hide_banner -filters 2>/dev/null | grep -E '[[:space:]]libvmaf[[:space:]]' >/dev/null || die "selected FFmpeg lacks libvmaf"
 
-CODEC=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$INPUT")
-FIELD=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=field_order -of csv=p=0 "$INPUT")
+CODEC=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$INPUT")
+FIELD=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=field_order -of default=nw=1:nk=1 "$INPUT")
 STAMP=$(date +%Y%m%d_%H%M%S)
 STEM=$(basename "${INPUT%.*}")
 SAFE_START=${START//[:.]/-}
@@ -92,7 +92,7 @@ TEST_INPUT=$INPUT
 if [[ -n "$START" ]]; then
     TEST_INPUT=$OUTPUT_DIR/source_segment.mkv
     printf 'Extracting lossless segment at %s for %ss...\n' "$START" "$DURATION"
-    AUDIO_COUNT=$("$FFPROBE" -v error -select_streams a -show_entries stream=index -of csv=p=0 "$INPUT" | wc -l)
+    AUDIO_COUNT=$("$FFPROBE" -v error -select_streams a -show_entries stream=index -of default=nw=1:nk=1 "$INPUT" | wc -l)
     EXTRACT_AUDIO=()
     if (( AUDIO_COUNT > 0 )); then
         EXTRACT_AUDIO=(-map 0:a:0 -af asetpts=PTS-STARTPTS -c:a pcm_s16le)
@@ -104,10 +104,10 @@ fi
 
 probe() {
     local f=$1 raw n d a b r g
-    P_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$f")
-    P_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$f")
-    raw=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$f")
-    P_N=$("$FFPROBE" -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$f")
+    P_W=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$f")
+    P_H=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=height -of default=nw=1:nk=1 "$f")
+    raw=$("$FFPROBE" -v error -select_streams v:0 -show_entries stream=r_frame_rate -of default=nw=1:nk=1 "$f")
+    P_N=$("$FFPROBE" -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of default=nw=1:nk=1 "$f")
     [[ "$raw" =~ ^[0-9]+/[1-9][0-9]*$ && "$P_N" =~ ^[0-9]+$ ]] || die "cannot probe frame contract: $f"
     n=${raw%/*}; d=${raw#*/}; a=$n; b=$d
     while (( b )); do r=$((a%b)); a=$b; b=$r; done; g=$a
@@ -134,9 +134,13 @@ for crf in "${CRF_VALUES[@]}"; do
     (( crf >= 0 && crf <= 51 )) || die "CRF out of range: $crf"
     CRF_DIR=$OUTPUT_DIR/crf$crf; mkdir -p "$CRF_DIR"
     RESULT[$crf]=$CRF_DIR/distribution.mp4
-    "$FFMPEG" -hide_banner -loglevel warning -stats -y -i "$TEST_INPUT" -map 0:v:0 -map_metadata -1 -an -vf "$VF" \
+    # setparams labels the pictures SMPTE 170M without changing them, so each
+    # encode is measured against the same pixels as the reference. ffmpeg's
+    # output -colorspace would convert the picture to that matrix instead, and
+    # its -color_primaries and -color_trc are not written by libx264.
+    "$FFMPEG" -hide_banner -loglevel warning -stats -y -i "$TEST_INPUT" -map 0:v:0 -map_metadata -1 -an \
+        -vf "$VF,setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m" \
         -c:v libx264 -preset "$PRESET" -crf "$crf" -pix_fmt yuv420p \
-        -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m \
         -movflags +faststart -fps_mode passthrough "${RESULT[$crf]}"
 done
 
