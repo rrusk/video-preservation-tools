@@ -179,6 +179,7 @@ def main():
     parser.add_argument("--rate", required=True)
     parser.add_argument("--detail-data", required=True)
     parser.add_argument("--detail-rate", type=float, required=True)
+    parser.add_argument("--chain", required=True, help="profile filter chain the reference was measured with")
     args = parser.parse_args()
 
     entries = []
@@ -318,8 +319,7 @@ def main():
     )
     chain = (
         f"setpts=PTS-STARTPTS,bwdif=mode=1:parity={args.parity}:deint=0,format=yuv420p,"
-        "hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15,"
-        f"drawbox bottom {args.mask}px, optional lanczos output scaling"
+        f"{args.chain},drawbox bottom {args.mask}px, optional lanczos output scaling"
     )
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

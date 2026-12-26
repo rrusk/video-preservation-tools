@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--mask", type=int, required=True)
     parser.add_argument("--parity", choices=("bff", "tff"), required=True)
     parser.add_argument("--sample-rate", type=float, default=2)
+    parser.add_argument("--chain", required=True, help="profile filter chain applied after bwdif")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="full-video-detail.") as work_dir:
@@ -42,8 +43,7 @@ def main():
         si_metadata = work_path / "si.txt"
         luma_metadata = work_path / "luma.txt"
         filters = (
-            f"bwdif=mode=1:parity={args.parity}:deint=0,format=yuv420p,"
-            "hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15"
+            f"bwdif=mode=1:parity={args.parity}:deint=0,format=yuv420p,{args.chain}"
         )
         if args.mask:
             filters += f",drawbox=y=ih-{args.mask}:h={args.mask}:color=black:t=fill"

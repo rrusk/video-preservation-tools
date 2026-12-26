@@ -1857,6 +1857,16 @@ t_profile_chains_run() {
     (( ${#failures[@]} == 0 )) || { printf '%s\n' "${failures[@]}"; return 1; }
 }
 
+# The objective report measures against enhance_video.sh's field-rate hi8dv
+# chain, and its copy has to match the profile.
+t_objective_report_reference_chain() {
+    local report profile
+    report=$(sed -n 's/^REFERENCE_CHAIN="\(.*\)"$/\1/p' "$ROOT/quality_tests/full_video_objective_report.sh")
+    profile=$(sed -n 's/^PROFILES_60FPS\["hi8dv"\]="\(.*\)"$/\1/p' "$ROOT/video_processing/enhance_video.sh")
+    [[ -n $report && $report == "$profile" ]] \
+        || { echo "the report's reference chain '$report' is not enhance_video.sh's 60 fps hi8dv chain '$profile'"; return 1; }
+}
+
 # make_offset_audio_mpg DIR builds two 32 s MPGs in DIR: lead.mpg, whose
 # audio starts 0.3 s before the first picture, and lag.mpg, whose audio starts
 # after it (the vob muxer places it about 0.27 s later).
@@ -15278,6 +15288,7 @@ run_test 'enhance_video: 40 ms audio shortfall rejected' ffmpeg,ffprobe         
 run_test 'enhance_video: audio aligned to the first frame' ffmpeg,ffprobe         t_enhance_video_audio_origin
 run_test 'enhance_video: test clip of early or late audio' ffmpeg,ffprobe        t_enhance_video_test_clip_audio_offset
 run_test 'profiles: every filter chain runs on this FFmpeg' ffmpeg           t_profile_chains_run
+run_test 'objective report: reference chain is the hi8dv profile' sed  t_objective_report_reference_chain
 run_test 'enhance_video: cancel removes unused run'     ffmpeg,ffprobe,script,timeout t_enhance_video_cancel_removes_run
 run_test 'batch_enhance_video: cancel removes unused run' ffmpeg,ffprobe,script,timeout t_batch_enhance_cancel_removes_run
 run_test 'examples/enhance_hi8_tape: fixed command'      timeout                  t_examples_enhance_hi8_tape_command

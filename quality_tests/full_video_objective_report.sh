@@ -68,6 +68,11 @@ Dependencies:
 EOF
 }
 
+# The hi8dv profile's field-rate chain, as enhance_video.sh applies it. The
+# run metadata records it, so --resume reuses only measurements made with
+# this chain and --render-only describes the chain that was measured.
+REFERENCE_CHAIN="hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15"
+FORMAT_VERSION=2
 OUTPUT_DIR=""
 MASK=8
 PARITY=bff
@@ -115,6 +120,10 @@ if [[ -n "$RENDER_ONLY" ]]; then
     [[ -f "$RUN_METADATA" ]] || die "run metadata not found: $RUN_METADATA"
     [[ -f "$MANIFEST" ]] || die "measurement manifest not found: $MANIFEST"
     [[ -s "$DETAIL_DATA" ]] || die "detail analysis not found: $DETAIL_DATA"
+    format=$(tsv_value "$RUN_METADATA" format_version) || format=missing
+    [[ "$format" == "$FORMAT_VERSION" ]] || \
+        die "run metadata is format ${format}, not ${FORMAT_VERSION}; measure again into a new directory"
+    REFERENCE_CHAIN=$(tsv_value "$RUN_METADATA" reference_chain) || die "reference chain missing from run metadata"
     SOURCE=$(tsv_value "$RUN_METADATA" source) || die "source missing from run metadata"
     SOURCE_W=$(tsv_value "$RUN_METADATA" source_width) || die "source width missing from run metadata"
     SOURCE_H=$(tsv_value "$RUN_METADATA" source_height) || die "source height missing from run metadata"
@@ -126,7 +135,7 @@ if [[ -n "$RENDER_ONLY" ]]; then
     python3 "$RENDERER" --source "$SOURCE" --manifest "$MANIFEST" \
         --output "$OUTPUT_DIR/report.html" --mask "$MASK" --parity "$PARITY" \
         --source-width "$SOURCE_W" --source-height "$SOURCE_H" --ffmpeg "$FFMPEG" \
-        --rate "$TARGET_RATE" --detail-data "$DETAIL_DATA" --detail-rate 2
+        --rate "$TARGET_RATE" --detail-data "$DETAIL_DATA" --detail-rate 2 --chain "$REFERENCE_CHAIN"
     chmod 0644 "$OUTPUT_DIR/report.html" "$OUTPUT_DIR/review_sections.tsv"
     printf '[INFO] Complete HTML report: %s\n' "$OUTPUT_DIR/report.html"
     exit 0
@@ -224,7 +233,8 @@ if [[ "$OUTPUT_EXISTED" == true && "$RESUME" == true ]]; then
     [[ -f "$RUN_METADATA" ]] || \
         die "cannot resume: run metadata is missing from $OUTPUT_DIR"
     declare -A EXPECTED_METADATA=(
-        [format_version]="1"
+        [format_version]="$FORMAT_VERSION"
+        [reference_chain]="$REFERENCE_CHAIN"
         [source]="$SOURCE"
         [source_frames]="$SOURCE_FRAMES"
         [source_width]="$SOURCE_W"
@@ -244,7 +254,8 @@ if [[ "$OUTPUT_EXISTED" == true && "$RESUME" == true ]]; then
 else
     {
         printf 'key\tvalue\n'
-        printf 'format_version\t1\nsource\t%s\nsource_frames\t%s\n' "$SOURCE" "$SOURCE_FRAMES"
+        printf 'format_version\t%s\nreference_chain\t%s\n' "$FORMAT_VERSION" "$REFERENCE_CHAIN"
+        printf 'source\t%s\nsource_frames\t%s\n' "$SOURCE" "$SOURCE_FRAMES"
         printf 'source_width\t%s\nsource_height\t%s\n' "$SOURCE_W" "$SOURCE_H"
         printf 'mask\t%s\nparity\t%s\n' "$MASK" "$PARITY"
         printf 'target_width\t%s\ntarget_height\t%s\ntarget_rate\t%s\n' \
@@ -287,7 +298,7 @@ for index in "${!CANDIDATES[@]}"; do
         printf '[INFO] Measuring %s (%s of %s)...\n' "$label" "$((index + 1))" "${#CANDIDATES[@]}"
         FILTER="[0:v]setpts=N/(${TARGET_RATE}*TB),format=yuv420p[dist];"
         FILTER+="[1:v]setpts=PTS-STARTPTS,bwdif=mode=1:parity=${PARITY}:deint=0,format=yuv420p,"
-        FILTER+="hqdn3d=2:3:2.5:2.5,unsharp=3:3:0.15"
+        FILTER+="$REFERENCE_CHAIN"
         (( MASK == 0 )) || FILTER+=",drawbox=y=ih-${MASK}:h=${MASK}:color=black:t=fill"
         if [[ "$TARGET_W:$TARGET_H" != "$SOURCE_W:$SOURCE_H" ]]; then
             FILTER+=",scale=${TARGET_W}:${TARGET_H}:flags=lanczos"
@@ -312,13 +323,14 @@ if [[ "$RESUME" == true && -s "$DETAIL_DATA" ]] && \
 else
     printf '[INFO] Measuring spatial detail and mean luma on the processed reference...\n'
     python3 "$DETAIL_ANALYZER" "$SOURCE" --output "$DETAIL_DATA" --ffmpeg "$FFMPEG" \
-        --mask "$MASK" --parity "$PARITY" --sample-rate "$DETAIL_RATE"
+        --mask "$MASK" --parity "$PARITY" --sample-rate "$DETAIL_RATE" --chain "$REFERENCE_CHAIN"
 fi
 
 python3 "$RENDERER" --source "$SOURCE" --manifest "$MANIFEST" \
     --output "$OUTPUT_DIR/report.html" --mask "$MASK" --parity "$PARITY" \
     --source-width "$SOURCE_W" --source-height "$SOURCE_H" --ffmpeg "$FFMPEG" \
-    --rate "$TARGET_RATE" --detail-data "$DETAIL_DATA" --detail-rate "$DETAIL_RATE"
+    --rate "$TARGET_RATE" --detail-data "$DETAIL_DATA" --detail-rate "$DETAIL_RATE" \
+    --chain "$REFERENCE_CHAIN"
 chmod 0644 "$OUTPUT_DIR/report.html" "$OUTPUT_DIR/review_sections.tsv" \
     "$DETAIL_DATA" "$MANIFEST" "$RUN_METADATA" "$OUTPUT_DIR"/*_metrics.json
 printf '[INFO] Complete HTML report: %s\n' "$OUTPUT_DIR/report.html"
