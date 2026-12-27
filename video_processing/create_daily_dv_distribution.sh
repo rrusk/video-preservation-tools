@@ -819,6 +819,23 @@ print("|".join(str(x) for x in (
     [[ "$embedded_audio_signature" == "$reference_audio_signature" ]] || \
         die "embedded DV audio differs from the probed source layout ($embedded_audio_signature vs $reference_audio_signature)"
 
+    # FFmpeg's own timestamps for DV sound count samples, and leave it up to
+    # one DV frame from its picture. Each frame's sound is timed from that
+    # frame instead, so clips recorded with different audio clocks each keep
+    # their own timing (lib/dv_sound_timing.py).
+    local dv_sound_tool dv_sound_filter dv_sound_status=0 dv_sound_note
+    local dv_sound_index="$work_dir/dv_sound_counts.npz"
+    dv_sound_tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../lib" && pwd)/dv_sound_timing.py"
+    dv_sound_filter=$(python3 "$dv_sound_tool" plan --audio-stream "$day_audio_rel" \
+        --index "$dv_sound_index" -- "$embedded_dv" \
+        2>"$work_dir/dv_sound_plan.log") || dv_sound_status=$?
+    dv_sound_note=$(<"$work_dir/dv_sound_plan.log")
+    case $dv_sound_status in
+        0) printf 'DV sound: every sample kept, timed from the DV frame that holds it.\n' ;;
+        3) printf "DV sound: FFmpeg's timestamps kept, and not checked picture by picture: %s\n" "$dv_sound_note" ;;
+        *) die "could not read the DV sound: $dv_sound_note" ;;
+    esac
+
     mkdir -p -- "$(dirname -- "$output_file")"
     temp_output=$(mktemp "$(dirname -- "$output_file")/.daily_distribution.XXXXXX.mp4")
     local -a ffmpeg_command=(
@@ -831,6 +848,7 @@ print("|".join(str(x) for x in (
         -c:a aac -b:a "$audio_bitrate"
         -movflags +faststart
     )
+    [[ -z "$dv_sound_filter" ]] || ffmpeg_command+=( -af "$dv_sound_filter" )
     [[ -z "$force_keyframes" ]] || ffmpeg_command+=( -force_key_frames "$force_keyframes" )
     ffmpeg_command+=( "$temp_output" )
 
@@ -930,6 +948,11 @@ print("|".join(str(x) for x in (
         die "audio-span verification failed: embedded DV ${embedded_audio_span}s, output ${output_audio_span}s (difference ${audio_difference}s; allowed ${audio_tolerance}s)"
     printf 'Audio span OK: embedded DV %ss, output %ss (difference %ss).\n' \
         "$embedded_audio_span" "$output_audio_span" "$audio_difference"
+    if [[ -n "$dv_sound_filter" ]]; then
+        python3 "$dv_sound_tool" check --pictures-per-frame "$(( deint_mode + 1 ))" \
+            --audio-stream "$day_audio_rel" --index "$dv_sound_index" -- "$temp_output" "$embedded_dv" || \
+            die "a picture's sound is not in place: $output_file"
+    fi
 
     chmod 0644 -- "$temp_output"
     mv -f -- "$temp_output" "$output_file"

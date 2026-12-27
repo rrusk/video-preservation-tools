@@ -401,7 +401,8 @@ echo "rows $(findmnt -no TARGET --target "$drive/folder" | wc -l)"
 
 
 namespaces = pytest.mark.skipif(not shutil.which("unshare") or not namespaces_work(),
-                                reason="needs unprivileged mount namespaces")
+                                reason="needs unprivileged mount namespaces, which Ubuntu blocks in an ordinary "
+                                       "terminal: run from VS Code's integrated terminal (see tests/README.md)")
 
 
 # copy_back.sh remounts the one mount its folder is on -- the one a write

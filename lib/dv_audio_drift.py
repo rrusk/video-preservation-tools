@@ -100,11 +100,12 @@ def sample_index(path):
     return np.asarray(counts, dtype=np.int32), mode[0], mode[1]
 
 
-def compare_timing(counts, rate, system, tracks, leading=0, content_delay=0):
+def compare_timing(counts, rate, system, tracks, leading=0, content_delay=0, per_frame=2):
     """Place each field's source samples and matching picture on the copy timeline.
 
-    Conditional on sample order and the specified 2:1 picture correspondence.
-    AAC-LC blocks decode 1024 samples regardless of stts duration. Edit-list
+    Conditional on sample order and on `per_frame` pictures to each DV frame.
+    AAC-LC blocks decode 1024 samples regardless of stts duration; an audio
+    table with "packet_samples" (PCM) gives each packet's own number. Edit-list
     priming is accounted for once, and positive empty edits remain in PTS.
     """
     import numpy as np
@@ -121,17 +122,23 @@ def compare_timing(counts, rate, system, tracks, leading=0, content_delay=0):
         end = begin+float(video["edit_duration"])
         if np.any(pictures < begin-.5/video["timescale"]) or np.any(pictures >= end+.5/video["timescale"]):
             raise ValueError("video edit hides pictures; correspondence is not established")
-    if leading < 0 or len(pictures) != 2*len(counts)+leading:
+    if leading < 0 or len(pictures) != per_frame*len(counts)+leading:
         raise ValueError(f"picture count {len(pictures)} does not support the specified "
-                         f"2:1 correspondence plus {leading} leading pictures")
+                         f"{per_frame}:1 correspondence plus {leading} leading pictures")
     cumulative = np.r_[0, np.cumsum(counts, dtype=np.int64)]
-    samples = np.repeat(cumulative[:-1], 2)
-    samples[1::2] += counts//2
+    samples = np.repeat(cumulative[:-1], per_frame)
+    if per_frame == 2:
+        samples[1::2] += counts//2
     skip = round(audio["media_start"] * rate / audio["timescale"])
     if skip < 0 or skip > 1024:
         raise ValueError("AAC media edit discards more than one priming block")
     raw = samples + content_delay + skip
-    packets, within = np.divmod(raw, 1024)
+    if "packet_samples" in audio:
+        starts = np.r_[0, np.cumsum(audio["packet_samples"])]
+        packets = np.searchsorted(starts, raw, side="right")-1
+        within = raw-starts[packets]
+    else:
+        packets, within = np.divmod(raw, 1024)
     if np.any(packets < 0) or np.any(packets >= len(audio["pts"])):
         raise ValueError("source samples exceed the copy's AAC sample coverage")
     at = audio["pts"][packets] + within/rate
@@ -145,13 +152,14 @@ def compare_timing(counts, rate, system, tracks, leading=0, content_delay=0):
     # Subtract that same sample-to-field phase in the DV reference; otherwise
     # rounding half a frame's sample count is misreported as added error.
     phase = np.zeros(len(samples))
-    phase[1::2] = (counts//2)/rate-float(FRAME_SECONDS[system])/2
+    if per_frame == 2:
+        phase[1::2] = (counts//2)/rate-float(FRAME_SECONDS[system])/2
     error = (at-picture-phase)*1000
     return {"source_sample": samples, "audio_packet": packets, "audio_seconds": at,
             "picture_seconds": picture, "added_error_ms": error,
-            "dv_seconds": np.arange(len(samples))*float(FRAME_SECONDS[system])/2,
+            "dv_seconds": np.arange(len(samples))*float(FRAME_SECONDS[system])/per_frame,
             "sample_precision_ms": 1000*(1/rate+1/audio["timescale"]+1/video["timescale"]),
-            "picture_interval_ms": 1000*float(FRAME_SECONDS[system])/2}
+            "picture_interval_ms": 1000*float(FRAME_SECONDS[system])/per_frame}
 
 
 def mapped_timing(counts, rate, system, tracks, picture_map, content_delay=0):

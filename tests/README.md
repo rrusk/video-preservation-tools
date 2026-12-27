@@ -49,6 +49,18 @@ From the repository root. The runners use `.venv` by themselves, through
 ./tests/check_doc_links.py            # documentation links and anchors only
 ```
 
+On Ubuntu 26.04, run the Python tests from VS Code's integrated terminal. Two
+tests in `test_repair_sessions.py` mount temporary filesystems in an
+unprivileged user namespace. Ubuntu's AppArmor blocks that in an ordinary
+terminal, and allows it in programs whose AppArmor profile permits it, as VS
+Code's does. Elsewhere the two tests are skipped, and with `--require-deps`,
+which the local publication checks use, a skipped test fails the run. This
+shows whether a terminal will do:
+
+```bash
+unshare --user --map-root-user --mount true && echo "namespaces work"
+```
+
 `check_doc_links.py` reports each broken link with its file, line and reason:
 a missing file, a heading that does not exist, or a target git ignores and so
 never publishes. Give it Markdown files to check just those; with none it

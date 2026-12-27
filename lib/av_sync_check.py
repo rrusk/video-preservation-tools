@@ -157,6 +157,26 @@ def packet_span(path: str, stream: str, time_base: Fraction, flags=(), count=Non
     return float(first * time_base), float(end)
 
 
+def dv_sound_end(path: str, stream: str, flags=()) -> float | None:
+    """Where the last picture of a raw DV file that holds sound ends, or None
+    when the file is not raw DV. Its sound ends there with it, however far
+    FFmpeg's own audio timestamps, which count samples, are from the pictures."""
+    r = subprocess.run(["ffprobe", "-v", "error", *flags, "-show_entries", "format=format_name:stream=r_frame_rate,height",
+                        "-select_streams", "v:0", "-of", "json", path], capture_output=True, text=True)
+    try:
+        info = json.loads(r.stdout)
+        if info["format"]["format_name"] != "dv":
+            return None
+        fps = rate_of(info["streams"][0]["r_frame_rate"])
+        size = {480: 120000, 576: 144000}[info["streams"][0]["height"]]
+    except (json.JSONDecodeError, KeyError, IndexError):
+        return None
+    r = subprocess.run(["ffprobe", "-v", "error", *flags, "-select_streams", stream,
+                        "-show_entries", "packet=pos", "-of", "default=nw=1:nk=1", path], capture_output=True, text=True)
+    held = [int(line) for line in r.stdout.split() if line.isdigit()]
+    return float((max(held) // size + 1) / fps) if fps and held and r.returncode == 0 else None
+
+
 def discarded(path: str, rate: Fraction, time_base: Fraction, stream: str = "a:0", flags=()) -> int | None:
     """Leading samples a decoder of the stream discards: the first packet's
     skip-samples instruction where the demuxer gives one (an MP4 edit list),
@@ -199,13 +219,16 @@ def check(output: str, source: str, origin: float, audio: str, stream: int = 0,
     theirs = probe_json(source, f"a:{stream}", "codec_name,sample_rate,time_base", flags)
     stb = theirs and rate_of(theirs.get("time_base"))
     source_rate = theirs and rate_of(theirs.get("sample_rate"))
-    source_span = stb and source_rate and packet_span(source, f"a:{stream}", stb, flags, rate=source_rate)
+    source_end = theirs and dv_sound_end(source, f"a:{stream}", flags)
+    if source_end is None and stb and source_rate:
+        source_span = packet_span(source, f"a:{stream}", stb, flags, rate=source_rate)
+        source_end = source_span and source_span[1]
     if not (fps and picture):
         return passed, [f"[ERROR] A/V verification failed: the picture rate or first picture of {output} "
                         f"could not be read, so the audio cannot be placed against it."]
     if not (rate and span):
         return passed, [f"[ERROR] A/V verification failed: the audio packets of {output} could not be read."]
-    if not source_span:
+    if source_end is None:
         return passed, [f"[ERROR] A/V verification failed: the audio packets of stream a:{stream} of "
                         f"{source} could not be read."]
 
@@ -276,8 +299,8 @@ def check(output: str, source: str, origin: float, audio: str, stream: int = 0,
         rounding = 0
         allowance = f"{ms(CLIP_END_ALLOWANCE)} either way, a fixed preview allowance"
     else:
-        expected_end = source_span[1] - origin + picture[0]
-        basis = f"source audio end {source_span[1]:.6f}s - video origin {origin:.6f}s"
+        expected_end = source_end - origin + picture[0]
+        basis = f"source audio end {source_end:.6f}s - video origin {origin:.6f}s"
         allowance = (f"{ms(early)} early, {ms(late)} late = {one}"
                      + (f" + 1 {codec.upper()} block of {ms(block / float(rate))} late" if block else "")
                      + f", each + {ms(rounding)} of container time rounding")

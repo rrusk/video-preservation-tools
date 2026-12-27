@@ -1727,6 +1727,36 @@ trap 'cleanup_unverified_output 143' TERM
 #     '?' keeps a source with no audio working.
 #   -af $AUDIO_FILTER (section 13b) aligns the audio to the first presented
 #     video frame, the same origin -vf's setpts=PTS-STARTPTS gives the video.
+#     For raw DV it instead times each frame's sound from that frame
+#     (lib/dv_sound_timing.py): FFmpeg's own timestamps for it count samples,
+#     and leave sound up to one DV frame from its picture.
+DV_SOUND_TIMED=false
+DV_SOUND_INDEX="$RUN_DIR/work/dv_sound_counts.npz"
+DV_SOUND_ARGS=(--index "$DV_SOUND_INDEX")
+[[ "$TEST_MODE" != true ]] || DV_SOUND_ARGS+=(--frames 1000)
+if [[ "$SOURCE_CODEC" == dv* && -n "$AUDIO_FORMAT" && -z "$AUDIO_FILTER" ]]; then
+    mkdir -p -- "$RUN_DIR/work"
+    echo "DV sound:      reading the sample count of every DV frame..."
+    DV_SOUND_STATUS=0
+    DV_SOUND_PLAN=$(python3 "$RUN_LIB_DIR/dv_sound_timing.py" plan "${DV_SOUND_ARGS[@]}" -- "$SOURCE_INPUT" \
+        2>"$RUN_DIR/work/dv_sound_plan.log") || DV_SOUND_STATUS=$?
+    DV_SOUND_NOTE=$(<"$RUN_DIR/work/dv_sound_plan.log")
+    rm -f -- "$RUN_DIR/work/dv_sound_plan.log"
+    case $DV_SOUND_STATUS in
+        0)
+            DV_SOUND_TIMED=true
+            AUDIO_FILTER_ARGS=(-af "$DV_SOUND_PLAN")
+            [[ "$AUDIO_MODE" != pcm ]] || AUDIO_CMD="-c:a $AUDIO_FORMAT"
+            echo "DV sound:      every sample kept, timed from the DV frame that holds it"
+            ;;
+        3) echo "DV sound:      FFmpeg's timestamps kept, and not checked picture by picture: $DV_SOUND_NOTE" ;;
+        *)
+            printf '%s\n' "$DV_SOUND_NOTE" >&2
+            exit 1
+            ;;
+    esac
+    rmdir -- "$RUN_DIR/work" 2>/dev/null || true
+fi
 
 if [[ -z "$VERIFY_EXISTING" ]]; then
     if [[ -z $OUTPUT_DIR_OVERRIDE && -e $OUTPUT_FILE ]]; then
@@ -1879,6 +1909,17 @@ if [[ "$OUTPUT_AUDIO_STREAMS" -gt 0 ]]; then
         [[ -z "$AV_SYNC_REPORT" ]] || printf '%s\n' "$AV_SYNC_REPORT" >&2
         exit 1
     }
+    # Those checks place the two ends. For raw DV, whose frames say which sound
+    # belongs to which picture, every picture between them is placed as well.
+    if [[ "$DV_SOUND_TIMED" == true ]]; then
+        DV_SOUND_CHECK=(--pictures-per-frame 1)
+        [[ "$IS_INTERLACED" != true || "$BWDIF_MODE" -ne 1 ]] || DV_SOUND_CHECK=(--pictures-per-frame 2)
+        [[ "$TEST_MODE" != true ]] || DV_SOUND_CHECK+=(--clip)
+        DV_SOUND_REPORT=$(python3 "$RUN_LIB_DIR/dv_sound_timing.py" check "${DV_SOUND_CHECK[@]}" \
+            "${DV_SOUND_ARGS[@]}" -- "$OUTPUT_FILE" "$SOURCE_INPUT") || exit 1
+        AV_SYNC_REPORT+=$'\n'"$DV_SOUND_REPORT"
+        rm -f -- "$DV_SOUND_INDEX"
+    fi
 fi
 
 echo "Streams:       verified (${OUTPUT_VIDEO_STREAMS} video, ${OUTPUT_AUDIO_STREAMS} audio)"

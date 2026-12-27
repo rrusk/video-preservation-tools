@@ -422,6 +422,23 @@ millisecond (`lib/av_sync_check.py`). A file that fails it is kept as
 `.unverified` and handled like any other verification failure: deferred and
 resumed under `--continue-on-failure`, the batch stopped without it.
 
+### Sound from raw DV
+
+Each DV frame holds its own picture's sound, usually in slightly more or fewer
+samples than 48,000 a second needs. FFmpeg times that sound by counting
+samples, which leaves it up to a whole DV frame from its picture.
+`enhance_video.sh` and `create_daily_dv_distribution.sh` time it from the
+frames instead (`lib/dv_sound_timing.py`): every sample is kept, none is added
+or resampled, and clips recorded with different audio clocks each keep their
+own timing. The finished file is then checked at every picture, to one output
+picture. The check works from sample counts and timestamps; to compare the
+sound and pictures themselves, use `dv/measure_av_sync.py`.
+
+This applies to raw `.dv` files, and to the DV frames a daily distribution
+joins. `enhance_video.sh` leaves DV in an AVI or MKV with its audio stream's
+own timestamps, whose offset may be intended. A DV with a frame that carries
+no sound also keeps FFmpeg's timestamps. Both cases are reported.
+
 ## Batch-enhancing tape captures
 
 `batch_enhance_video.sh` needs only the source type, because the file cannot
